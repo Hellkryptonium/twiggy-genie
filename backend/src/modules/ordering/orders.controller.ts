@@ -1,0 +1,56 @@
+import {
+  Controller,
+  HttpCode,
+  Inject,
+  Post,
+  Req,
+  Body,
+  Get,
+  Param,
+} from '@nestjs/common';
+import type { Request } from 'express';
+import { IdentityService } from '../identity/identity.service.js';
+import { parseInput } from '../identity/profile.js';
+import { noInput, placeInput, orderInput } from './contracts.js';
+import { OrdersService } from './orders.service.js';
+
+@Controller('orders')
+export class OrdersController {
+  constructor(
+    @Inject(IdentityService) private readonly identity: IdentityService,
+    @Inject(OrdersService) private readonly orders: OrdersService,
+  ) {}
+
+  @Post('preview')
+  @HttpCode(200)
+  async preview(@Req() req: Request, @Body() body: unknown) {
+    parseInput(noInput, body ?? {});
+    return this.orders.preview((await this.identity.profile(req)).id);
+  }
+
+  @Post()
+  @HttpCode(200)
+  async place(@Req() req: Request, @Body() body: unknown) {
+    return this.orders.place(
+      (await this.identity.profile(req)).id,
+      parseInput(placeInput, body),
+    );
+  }
+
+  @Get(':order_id')
+  async track(@Req() req: Request, @Param() params: unknown) {
+    return this.orders.track(
+      (await this.identity.profile(req)).id,
+      parseInput(orderInput, params).order_id,
+    );
+  }
+
+  @Post(':order_id/cancel')
+  @HttpCode(200)
+  async cancel(@Req() req: Request, @Param() params: unknown) {
+    return this.orders.cancel(
+      (await this.identity.profile(req)).id,
+      parseInput(orderInput, params).order_id,
+    );
+  }
+}

@@ -16,15 +16,18 @@ Build one feature at a time. Define observable behavior, cover failure cases, im
 - [x] **F06 — Safety policies.** Test diet, allergen aliases, explicit and default budgets, closed restaurants and untrusted catalogue text in deterministic code.
 - [x] **F07 — Catalogue.** Serve menus and filter by city, cuisine, diet, price, rating, spice and ETA. Add distance-based travel to prep time. Document the location fallback for city-only evaluation profiles.
 - [x] **F08 — Remote MCP.** Serve authenticated Streamable HTTP at `/mcp`, outside the REST prefix. Add typed inputs and outputs for `search_restaurants` and `get_menu`. Reject missing or invalid tokens.
-- [ ] **F09 — Manual staging.** Follow the [staging guide](staging.md) to provision Neon, apply migrations, verify the catalogue and deploy Render. Local discovery passed in Inspector and with the SDK client. Repeat token issuance and both tool calls against the public URL before marking this complete.
+- [x] **F09 — Manual staging.** Verified [public API health](https://twiggy-genie-0e0k.onrender.com/api/health), session authentication, profile persistence, evaluation tokens and both discovery tools over HTTPS. See the [staging guide](staging.md) to repeat the checks.
+
+The official MCP client returned five qualifying dishes from four restaurants for a vegetarian in Bengaluru avoiding peanuts, with spice level 4 or higher, a price below ₹300 and an ETA of at most 30 minutes. REST and MCP agreed on the search and on menus R001 and R007. R007 omitted the injected description, R013 was unavailable and unauthenticated MCP requests returned 401. Search matched all 111 open restaurants and their 333 displayed dish previews across six cities against the local v1 files at `cc27556`. The public API does not expose its deployed commit. The root URL still returns 404 pending F18–F19.
 
 ## Phase 3 · Ordering
 
-- [ ] **F10 — Cart.** Implement `add_to_cart`, `view_cart`, quantity changes, removals and replacements. Check constraints on every mutation and isolate carts by user.
-- [ ] **F11 — Preview.** `preview_order` returns items, total, ETA and an expiring confirmation ID tied to the user and cart.
-- [ ] **F12 — Checkout.** `place_order` rechecks the profile, cart, availability and price, requires another approval above ₹2,000 and consumes the confirmation in the order transaction. Test expiry, edits, replay, concurrent requests and another user's ID.
-- [ ] **F13 — Lifecycle.** Simulate PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED across restarts. Implement `track_order` and `cancel_order` with ownership and state checks.
-- [ ] **F14 — MCP verification.** Test all eight required tools on the deployed endpoint. Include direct attempts to bypass policies without Genie.
+- [x] **F10 — Cart.** Add, view, update, remove and swap by dish ID. [Cart integration tests](../backend/src/modules/ordering/ordering.e2e-spec.ts) cover isolation, unsafe swaps and concurrent adds against a shared budget.
+- [x] **F11 — Preview.** `preview_order` returns an itemized cart, total, ETA and a five-minute confirmation ID. A new preview or cart edit invalidates the previous ID.
+- [x] **F12 — Checkout.** `place_order` rechecks the profile, cart, availability and price, requires another approval above ₹2,000 and consumes the confirmation in the order transaction. Tested expiry, edits, replay, concurrent requests and another user's ID.
+- [x] **F13 — Lifecycle.** Derive the [simulated status](../backend/src/modules/ordering/lifecycle.ts) from persisted timestamps. Only the owner may track or cancel. Cancellation closes when preparation begins.
+- [x] **F14 — Local MCP verification.** The [SDK check](../backend/scripts/verify-mcp.ts) exercises all eight required tools and both cart edits. Direct calls test diet, allergens, budget, closed restaurants, stale previews and replay. All ten tools passed the input and output schema check for array-valued `type` fields. The [cart regression test](../backend/src/modules/mcp/discovery.e2e-spec.ts) also checks that nullable fields remain required.
+- [ ] **F14 — Public verification.** Apply `0002_ordering` to Neon, deploy the same revision and [run the SDK check on Render](staging.md#6-verify-ordering). Record the deployed revision and result here.
 
 ## Phase 4 · Genie and the web app
 

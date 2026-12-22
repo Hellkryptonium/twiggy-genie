@@ -5,6 +5,8 @@ import {
   doublePrecision,
   index,
   integer,
+  jsonb,
+  primaryKey,
   pgEnum,
   pgTable,
   text,
@@ -161,4 +163,51 @@ export const dishes = pgTable(
       sql`NOT ${table.jain_friendly} OR ${table.veg_type} = 'veg'`,
     ),
   ],
+);
+
+const profileId = () =>
+  uuid('profile_id')
+    .notNull()
+    .references(() => profiles.id, { onDelete: 'cascade' });
+
+export const cartItems = pgTable(
+  'cart_items',
+  {
+    profileId: profileId(),
+    dishId: text('dish_id')
+      .notNull()
+      .references(() => dishes.id),
+    quantity: integer().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.profileId, t.dishId] }),
+    check('cart_quantity', sql`${t.quantity} BETWEEN 1 AND 99`),
+  ],
+);
+
+// One outstanding preview per profile. A new preview supersedes the old one.
+export const confirmations = pgTable('confirmations', {
+  profileId: profileId().primaryKey(),
+  id: uuid().defaultRandom().notNull().unique(),
+  cart: jsonb().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  awaitingSecond: boolean('awaiting_second').notNull().default(false),
+});
+
+export const orders = pgTable(
+  'orders',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    profileId: profileId(),
+    cart: jsonb().notNull(),
+    city: text().notNull(),
+    address: text(),
+    lat: doublePrecision(),
+    lng: doublePrecision(),
+    placedAt: timestamp('placed_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  },
+  (t) => [index('orders_profile_idx').on(t.profileId, t.placedAt)],
 );

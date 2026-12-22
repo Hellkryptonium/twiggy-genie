@@ -81,10 +81,10 @@ node -p "require('node:crypto').randomBytes(32).toString('hex')"
 
 ## 5. Release a schema change
 
-Only schema changes need a new SQL migration. For example, when adding carts, edit `database/src/schema.ts` and generate the migration locally.
+Phase 3 already includes [0002_ordering.sql](../database/migrations/0002_ordering.sql). It adds cart items, confirmations and orders. No new environment variables or reseed are needed. For future schema changes, edit `database/src/schema.ts` and generate a migration locally.
 
 ```powershell
-pnpm db:generate --name=carts
+pnpm db:generate --name=describe_the_change
 git status --short
 ```
 
@@ -109,3 +109,17 @@ For a code-only release, skip migration generation and database changes. Deploy 
 Keep one migration runner per release. A manual [GitHub Actions workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) becomes useful when a second maintainer needs to release. Restrict it to the protected staging environment and tested main revision, serialize runs, and provide staging credentials only to the migration step. The current script reads a local file, so a runner would need to create that file from secrets or explicitly support environment inputs.
 
 For a paid Render web service, a [pre-deploy command](https://render.com/docs/deploys#pre-deploy-command) can run migrations after the build and before the new version starts. That option also needs the direct staging credentials. Never run the initial seed on each deployment.
+
+## 6. Verify ordering
+
+After CI passes for the Phase 3 commit, run `pnpm staging:migrate` and `pnpm staging:verify` from that checkout. Deploy the same SHA on Render. Once the service is ready, run this from the repository root.
+
+```powershell
+pnpm mcp:verify https://twiggy-genie-0e0k.onrender.com
+```
+
+This uses the public evaluation endpoint and an official MCP client. It creates one synthetic profile and checks all eight required tools plus cart editing. It exercises rejected additions and confirmations, places a simulated order, tests replay protection, then tracks and cancels the order. It leaves the profile and order in staging. A failed run can stop before cancellation. Use only with a simulated Twiggy service. The check needs no Neon credentials.
+
+The SDK also checks every published input and output schema for array-valued `type` fields. To check the deployed schemas in Inspector, reconnect to the public `/mcp` endpoint with a staging token and follow the [Inspector steps](../README.md#checks).
+
+For a manual test, create a Pune vegetarian profile with a ₹3,000 budget and no allergens. Add 21 units of D0558. The ₹2,100 preview requires a second approval. Confirm that the first placement returns `SECOND_CONFIRMATION_REQUIRED` and no order ID. Ask again before sending the same ID with `confirm_high_value` set to true. Check the resulting status and cancel within 45 seconds.

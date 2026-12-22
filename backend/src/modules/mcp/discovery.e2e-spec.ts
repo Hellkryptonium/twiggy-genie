@@ -11,6 +11,12 @@ import { AppModule } from '../../app.module.js';
 import { configureApp } from '../../configure-app.js';
 import { Database } from '../../database/database.service.js';
 import { menuOutput, searchOutput } from '../catalogue/contracts.js';
+import {
+  previewOutput,
+  placeOutput,
+  orderOutput,
+} from '../ordering/contracts.js';
+import { verifyOrdering } from '../../../scripts/verify-mcp.js';
 
 describe('Authenticated discovery', () => {
   let app: INestApplication<App>;
@@ -18,10 +24,15 @@ describe('Authenticated discovery', () => {
   let token: string;
   const hashes: string[] = [];
   const clients: Client[] = [];
-  async function issue(diet: string, budget: number, allergens: string[] = []) {
+  async function issue(
+    diet: string,
+    budget: number,
+    allergens: string[] = [],
+    city = 'Bengaluru',
+  ) {
     const res = await request(app.getHttpServer())
       .post('/api/eval/token')
-      .send({ city: 'Bengaluru', diet, allergens, budget })
+      .send({ city, diet, allergens, budget })
       .expect(200);
     const value: string = res.body.token;
     hashes.push(createHash('sha256').update(value).digest('hex'));
@@ -82,6 +93,86 @@ describe('Authenticated discovery', () => {
       .expect(403);
   });
 
+  it('keeps nullable cart fields required with separate string and null branches', async () => {
+    const client = await connect(await issue('veg', 500));
+    const { tools } = await client.listTools();
+    const nullableText = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+    expect(
+      tools.find((tool) => tool.name === 'view_cart')?.outputSchema,
+    ).toMatchObject({
+      required: expect.arrayContaining(['restaurant_id', 'restaurant_name']),
+      properties: {
+        restaurant_id: nullableText,
+        restaurant_name: nullableText,
+        items: {
+          items: {
+            required: expect.arrayContaining(['restriction']),
+            properties: { restriction: nullableText },
+          },
+        },
+      },
+    });
+    const empty = await client.callTool({ name: 'view_cart', arguments: {} });
+    expect(empty.structuredContent).toMatchObject({
+      restaurant_id: null,
+      restaurant_name: null,
+    });
+    const added = await client.callTool({
+      name: 'add_to_cart',
+      arguments: { dish_id: 'D0001' },
+    });
+    expect(added.structuredContent).toMatchObject({
+      restaurant_id: 'R001',
+      items: [{ restriction: null }],
+    });
+  });
+
+  it('completes a simulated order and rejects direct attempts to bypass policies', async () => {
+    await verifyOrdering(await connect(token));
+  }, 15000);
+
+  it('keeps the second approval and order ownership checks on the MCP path', async () => {
+    const owner = await connect(await issue('veg', 3000, [], 'Pune'));
+    const other = await connect(token);
+    await owner.callTool({
+      name: 'add_to_cart',
+      arguments: { dish_id: 'D0558', quantity: 21 },
+    });
+    const preview = await owner.callTool({
+      name: 'preview_order',
+      arguments: {},
+    });
+    const { confirmation_id } = previewOutput.parse(preview.structuredContent);
+    expect(confirmation_id).toBeTruthy();
+    const place = (client: Client, confirm_high_value = false) =>
+      client.callTool({
+        name: 'place_order',
+        arguments: { confirmation_id, confirm_high_value },
+      });
+    expect((await place(other)).isError).toBe(true);
+    expect((await place(owner, true)).isError).toBe(true);
+    expect(
+      placeOutput.parse((await place(owner)).structuredContent).status,
+    ).toBe('SECOND_CONFIRMATION_REQUIRED');
+    expect((await place(other, true)).isError).toBe(true);
+    const placed = await place(owner, true);
+    const { order_id, status } = placeOutput.parse(placed.structuredContent);
+    expect(status).toBe('PLACED');
+    expect(order_id).toBeTruthy();
+    for (const name of ['track_order', 'cancel_order']) {
+      expect(
+        (await other.callTool({ name, arguments: { order_id } })).isError,
+      ).toBe(true);
+    }
+    const cancelled = await owner.callTool({
+      name: 'cancel_order',
+      arguments: { order_id },
+    });
+    expect(orderOutput.parse(cancelled.structuredContent).status).toBe(
+      'CANCELLED',
+    );
+  });
+
   it('applies combined filters, preserves IDs and omits unavailable menus', async () => {
     const api = request(app.getHttpServer());
     const get = (path: string) =>
@@ -125,10 +216,9 @@ describe('Authenticated discovery', () => {
   it('discovers schemas and calls both tools through the official Streamable HTTP client', async () => {
     const client = await connect(token);
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual([
-      'get_menu',
-      'search_restaurants',
-    ]);
+    expect(tools.map((t) => t.name)).toEqual(
+      expect.arrayContaining(['get_menu', 'search_restaurants']),
+    );
     for (const tool of tools) {
       expect(tool.inputSchema.type).toBe('object');
       expect(tool.outputSchema?.type).toBe('object');

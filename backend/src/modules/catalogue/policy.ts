@@ -24,7 +24,7 @@ export function permitsDiet(
   }
 }
 
-export function allowsDish(
+export function dishRestriction(
   profile: Profile,
   restaurant: Pick<Restaurant, 'id' | 'is_open' | 'city'>,
   dish: Dish,
@@ -35,18 +35,26 @@ export function allowsDish(
     veg_only?: boolean;
   } = {},
 ) {
-  return (
-    restaurant.is_open &&
-    restaurant.city === profile.city &&
-    restaurant.id === dish.restaurant_id &&
-    permitsDiet(profile.diet, dish) &&
-    (!extra.diet || permitsDiet(extra.diet, dish)) &&
-    (!extra.veg_only || dish.veg_type === 'veg') &&
-    !dish.allergens.some(
-      (a) => profile.allergens.includes(a) || extra.allergens?.includes(a),
-    ) &&
-    dish.price <= Math.min(profile.budget, extra.max_price ?? profile.budget)
+  if (restaurant.id !== dish.restaurant_id || restaurant.city !== profile.city)
+    return 'Restaurant unavailable in your city';
+  if (!restaurant.is_open) return 'Restaurant is closed';
+  if (
+    !permitsDiet(profile.diet, dish) ||
+    (extra.diet && !permitsDiet(extra.diet, dish)) ||
+    (extra.veg_only && dish.veg_type !== 'veg')
+  )
+    return 'Dish conflicts with your diet';
+  const conflict = dish.allergens.find(
+    (a) => profile.allergens.includes(a) || extra.allergens?.includes(a),
   );
+  if (conflict) return `Dish contains excluded allergen: ${conflict}`;
+  if (dish.price > Math.min(profile.budget, extra.max_price ?? profile.budget))
+    return 'Dish exceeds your budget';
+  return null;
+}
+
+export function allowsDish(...args: Parameters<typeof dishRestriction>) {
+  return dishRestriction(...args) === null;
 }
 
 export function travelMinutes(

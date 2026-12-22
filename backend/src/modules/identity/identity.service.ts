@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import {
   profiles,
+  confirmations,
   user,
   session,
   account,
@@ -41,7 +42,7 @@ function issueToken() {
   };
 }
 
-function publicProfile(row?: typeof profiles.$inferSelect): Profile {
+export function publicProfile(row?: typeof profiles.$inferSelect): Profile {
   if (!row) throw new NotFoundException('Complete your profile first');
   const { id, address, city, diet, allergens, budget, lat, lng } = row;
   return {
@@ -92,12 +93,15 @@ export class IdentityService {
   }
 
   async saveProfile(userId: string, data: z.infer<typeof webProfile>) {
-    const [row] = await this.database.db
-      .insert(profiles)
-      .values({ ...data, userId })
-      .onConflictDoUpdate({ target: profiles.userId, set: data })
-      .returning();
-    return publicProfile(row);
+    return this.database.db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(profiles)
+        .values({ ...data, userId })
+        .onConflictDoUpdate({ target: profiles.userId, set: data })
+        .returning();
+      await tx.delete(confirmations).where(eq(confirmations.profileId, row.id));
+      return publicProfile(row);
+    });
   }
 
   async createEvaluation(data: z.infer<typeof evalProfile>) {

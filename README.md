@@ -2,7 +2,9 @@
 
 Food ordering through MCP-compatible assistants and a dedicated web agent for India AI Open 2026.
 
-**Implemented locally through F08.** NestJS serves authentication, profiles, catalogue search and two MCP tools backed by PostgreSQL. [Staging is manual](docs/staging.md). Carts, orders, Genie, the web UI and agent evaluations are planned.
+**Phase 3 works locally.** All eight required MCP tools and two cart editing tools are available. Orders are simulated. No payment or delivery takes place. The web app, Genie and agent evaluations are planned.
+
+**Staging was last verified through Phase 2.** Check the [live health endpoint](https://twiggy-genie-0e0k.onrender.com/api/health) or use `https://twiggy-genie-0e0k.onrender.com` as the base URL in [Try discovery](#try-discovery). The root URL returns 404 until the web app ships. [Ordering deployment and public verification](docs/staging.md#6-verify-ordering) are pending.
 
 ## Run locally
 
@@ -62,6 +64,30 @@ In MCP Inspector, edit the server and open **Custom Headers**. Add `Authorizatio
 
 Both support `query`, `diet`, `veg_only`, `allergens`, `min_price`, `max_price`, `min_rating` (restaurant), `min_spice`, `max_spice` and `max_eta_minutes`. Search also accepts `city`, `cuisine` and `limit` (1–20, default 10). Send allergens as an array in MCP or a comma-separated list in REST. A request can narrow the saved constraints. Prices are rupees. The [architecture notes](ARCHITECTURE.md) describe ETA assumptions.
 
+## Try an order
+
+Start with the Bengaluru profile in [Try discovery](#try-discovery). Use the same bearer token throughout. In Inspector, try these steps with the local server.
+
+| MCP tool        | Example arguments                         | REST equivalent                     |
+| --------------- | ----------------------------------------- | ----------------------------------- |
+| `add_to_cart`   | `{"dish_id":"D0001","quantity":1}`        | `POST /api/cart/items`              |
+| `view_cart`     | `{}`                                      | `GET /api/cart`                     |
+| `preview_order` | `{}`                                      | `POST /api/orders/preview`          |
+| `place_order`   | `{"confirmation_id":"<ID from preview>"}` | `POST /api/orders`                  |
+| `track_order`   | `{"order_id":"<ID from placement>"}`      | `GET /api/orders/:order_id`         |
+| `cancel_order`  | `{"order_id":"<ID from placement>"}`      | `POST /api/orders/:order_id/cancel` |
+
+Show the preview and wait for the user's yes before placing the order. IDs expire in five minutes. A new preview, profile save or cart edit invalidates the previous confirmation. Only cancel on request, within the first 45 seconds of the simulation. REST accepts a web session or bearer token. Omit IDs from JSON bodies when they appear in the path.
+
+For the ₹500 example, one D0001 costs ₹343. A second would exceed the budget, so the first stays in the cart. A cart holds one restaurant and up to 99 units per dish.
+
+- `update_cart_item` or `PATCH /api/cart/items/:dish_id` sets the absolute quantity or swaps dishes. Try `{"dish_id":"D0001","replacement_dish_id":"D0005","quantity":1}`. A failed swap preserves the original cart.
+- `remove_from_cart` or `DELETE /api/cart/items/:dish_id` removes a line. Try `{"dish_id":"D0005"}`. Preview again after edits.
+
+Above ₹2,000, the first approved placement returns `SECOND_CONFIRMATION_REQUIRED` without an order. Ask again. Only after a second yes, repeat `place_order` with the same ID and `"confirm_high_value":true`. The saved budget still applies.
+
+REST returns 400 for invalid inputs, 401 for missing credentials, 404 for missing or foreign orders and 409 for business rule conflicts. MCP reports failed tool calls with `isError`. Check the placement status before announcing success.
+
 ## Web account API
 
 Use a cookie-preserving client for signup, profile edits and login. No shared test password is required.
@@ -91,6 +117,10 @@ pnpm build
 ```
 
 `pnpm format` applies formatting. [CI](.github/workflows/ci.yml) also migrates a fresh PostgreSQL service, seeds twice and verifies the catalogue. The workflow runs on pushes and pull requests to main.
+
+With the local server running, use `pnpm mcp:verify http://localhost:3000` to exercise all ten tools via the official SDK. It checks every input and output schema for array-valued `type` fields, including nested cart items. This standalone check creates a fresh evaluation profile and a simulated order, then cancels it. The profile and cancelled order remain in the selected database.
+
+To repeat the [schema check](ARCHITECTURE.md#why-the-cart-schema-uses-anyof) manually, reconnect Inspector and refresh the tool list. Open **Schema portability** on `view_cart` and `place_order`. Look for separate string and null branches under `anyOf` on `restaurant_id`, `restaurant_name` and each item's `restriction`. The **destructive** label on placement and cancellation is intentional.
 
 ## Project notes
 

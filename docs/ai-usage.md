@@ -29,8 +29,26 @@ Codex implemented the Better Auth integration, profile and bearer-token endpoint
 - Tested signup, logout, wrong-password rejection, login, profile ownership, token rotation and expiration against local PostgreSQL.
 - Used the official MCP SDK client to discover schemas, call both tools concurrently for different profiles and compare the R007 menu with REST. The injected description was absent.
 - Checked the four diets, allergen aliases, stricter request limits, closed restaurants and ETA calculation. Tests also cover a profile budget change while a token remains valid.
-- These checks ran locally. I handle the remote setup and public verification.
+- These checks ran locally before deployment.
 
 ## Staging preparation
 
-I asked how to move each schema change from Docker to Neon and keep the deployed app on the same revision. Codex proposed a [release procedure](staging.md), implemented the staging commands and ran setup twice on temporary local PostgreSQL. All 3,000 dish row versions stayed unchanged on the second run. The public deployment is still pending.
+I asked how to move each schema change from Docker to Neon and keep the deployed app on the same revision. Codex proposed a [release procedure](staging.md), implemented the staging commands and ran setup twice on temporary local PostgreSQL. All 3,000 dish row versions stayed unchanged on the second run.
+
+## Public verification
+
+I set up Neon and deployed the backend on Render. Codex then tested the public HTTPS endpoints using synthetic profiles, cookie-based sessions and the official MCP SDK client. The [F09 results](build-order.md#phase-2--identity-and-discovery) cover discovery and access checks.
+
+## Ordering
+
+I asked for cart edits, preview, checkout and tracking in separate steps, with tests at each step. Codex implemented the PostgreSQL tables, shared REST and MCP services, simulator, tests and release instructions. Drizzle Kit generated migration 0002. The [architecture notes](../ARCHITECTURE.md#phase-3--ordering) cover the single-restaurant assumption, transaction boundaries and approval flow.
+
+The first tracking tests returned HTTP 500. The raw database clock query returned text and the code called `getTime()` on it. Codex converted the value to a date and reran the lifecycle and cancellation tests. A separate rehearsal used a temporary local database and the compiled server. It rejected price and availability changes after preview, then preserved an order's original total after a menu change and server restart.
+
+The official SDK exercised the full ordering flow locally. Phase 3 deployment and public verification are pending. No language model participates in these checks.
+
+### MCP schema portability
+
+I tried several local flows and reported Inspector's three warnings on `place_order`. I asked for a shared fix and regression coverage across all tools. Codex reproduced the schema issue with the SDK and found that a plain Zod union still emitted `type: ["string", "null"]`. Codex added descriptions to the string branches in the shared cart schema and extended the [SDK check](../backend/scripts/verify-mcp.ts). The two focused tests failed before the fix and passed afterward.
+
+Codex ran 33 unit tests and 21 end-to-end tests locally. All passed. The first compiled-server check returned HTTP 500 during test profile creation in the sandbox. The same check with local database access passed the ordering flow and verified all 24 occurrences of the three fields across eight tool schemas. A fresh Inspector run is still pending.

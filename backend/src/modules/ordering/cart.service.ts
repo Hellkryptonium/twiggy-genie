@@ -1,0 +1,181 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  cartItems,
+  confirmations,
+  dishes,
+  profiles,
+  restaurants,
+} from '@twiggy/database';
+import { eq, inArray } from 'drizzle-orm';
+import { Database } from '../../database/database.service.js';
+import { publicProfile } from '../identity/identity.service.js';
+import type { Profile } from '../identity/profile.js';
+import { dishRestriction, travelMinutes } from '../catalogue/policy.js';
+import type { Cart, Edit } from './contracts.js';
+
+type Transaction = Parameters<Parameters<Database['db']['transaction']>[0]>[0];
+
+function applyEdit(lines: Map<string, number>, edit: Edit) {
+  const current = lines.get(edit.dish_id) ?? 0;
+  if (edit.action !== 'add' && !current)
+    throw new NotFoundException('Dish is not in your cart');
+  if (edit.action === 'remove') {
+    lines.delete(edit.dish_id);
+    return;
+  }
+  if (edit.action === 'add') {
+    lines.set(edit.dish_id, current + (edit.quantity ?? 1));
+  } else {
+    if (!edit.quantity && !edit.replacement_dish_id)
+      throw new BadRequestException('Supply quantity or replacement_dish_id');
+    const target = edit.replacement_dish_id ?? edit.dish_id;
+    lines.delete(edit.dish_id);
+    lines.set(target, (lines.get(target) ?? 0) + (edit.quantity ?? current));
+  }
+  if ([...lines.values()].some((q) => q > 99))
+    throw new ConflictException('Maximum quantity is 99 per dish');
+}
+
+export function requireReady(cart: Cart) {
+  if (!cart.items.length) throw new ConflictException('Cart is empty');
+  const blocked = cart.items.find((i) => i.restriction);
+  if (blocked)
+    throw new ConflictException(`${blocked.dish_id}: ${blocked.restriction}`);
+  if (cart.total > cart.budget)
+    throw new ConflictException('Cart exceeds your budget');
+}
+
+@Injectable()
+export class CartService {
+  constructor(@Inject(Database) private readonly database: Database) {}
+
+  view(id: string) {
+    return this.withCart(id, async (_tx, _profile, cart) => cart);
+  }
+
+  edit(id: string, edit: Edit) {
+    return this.withCart(
+      id,
+      async (tx, profile, cart) => {
+        if (
+          edit.action === 'add' &&
+          edit.restaurant_id &&
+          cart.restaurant_id !== edit.restaurant_id
+        )
+          throw new ConflictException(
+            'Dish does not belong to the selected restaurant',
+          );
+        // Removal must still work after a profile change or restaurant closure.
+        if (edit.action !== 'remove') requireReady(cart);
+        await this.clear(tx, profile.id);
+        if (cart.items.length)
+          await tx.insert(cartItems).values(
+            cart.items.map((i) => ({
+              profileId: id,
+              dishId: i.dish_id,
+              quantity: i.quantity,
+            })),
+          );
+        return cart;
+      },
+      edit,
+    );
+  }
+
+  async clear(tx: Transaction, id: string) {
+    await tx.delete(confirmations).where(eq(confirmations.profileId, id));
+    await tx.delete(cartItems).where(eq(cartItems.profileId, id));
+  }
+
+  // The profile row exists even for an empty cart. Every cart writer locks it first.
+  withCart<T>(
+    id: string,
+    run: (tx: Transaction, profile: Profile, cart: Cart) => Promise<T>,
+    edit?: Edit,
+  ) {
+    return this.database.db.transaction(async (tx) => {
+      const [owner] = await tx
+        .select()
+        .from(profiles)
+        .where(eq(profiles.id, id))
+        .for('update');
+      const profile = publicProfile(owner);
+      const existing = await tx
+        .select()
+        .from(cartItems)
+        .where(eq(cartItems.profileId, id));
+      const lines = new Map(existing.map((i) => [i.dishId, i.quantity]));
+      if (edit) applyEdit(lines, edit);
+      const cart = await this.price(tx, profile, lines);
+      return run(tx, profile, cart);
+    });
+  }
+
+  private async price(
+    tx: Transaction,
+    profile: Profile,
+    lines: Map<string, number>,
+  ): Promise<Cart> {
+    const cart: Cart = {
+      restaurant_id: null,
+      restaurant_name: null,
+      items: [],
+      budget: profile.budget,
+      total: 0,
+      eta_minutes: 0,
+      checkout_ready: false,
+    };
+    if (!lines.size) return cart;
+    const rows = await tx
+      .select({
+        dish: dishes,
+        restaurant: {
+          id: restaurants.id,
+          city: restaurants.city,
+          name: restaurants.name,
+          is_open: restaurants.is_open,
+          lat: restaurants.lat,
+          lng: restaurants.lng,
+        },
+      })
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurant_id, restaurants.id))
+      .where(inArray(dishes.id, [...lines.keys()]))
+      .orderBy(dishes.id)
+      .for('share');
+    if (rows.length !== lines.size) throw new NotFoundException('Unknown dish');
+    const first = rows[0].restaurant;
+    cart.restaurant_id = first.id;
+    cart.restaurant_name = first.name;
+    const travel = travelMinutes(profile, first);
+    for (const { dish, restaurant } of rows) {
+      if (first.id !== restaurant.id)
+        throw new ConflictException('Only one restaurant per cart');
+      const quantity = lines.get(dish.id)!;
+      const subtotal = dish.price * quantity;
+      cart.items.push({
+        dish_id: dish.id,
+        name: dish.name,
+        quantity,
+        unit_price: dish.price,
+        subtotal,
+        veg_type: dish.veg_type,
+        jain_friendly: dish.jain_friendly,
+        allergens: dish.allergens,
+        spice_level: dish.spice_level,
+        restriction: dishRestriction(profile, restaurant, dish),
+      });
+      cart.total += subtotal;
+      cart.eta_minutes = Math.max(cart.eta_minutes, dish.prep_minutes + travel);
+    }
+    cart.checkout_ready =
+      cart.items.every((i) => !i.restriction) && cart.total <= profile.budget;
+    return cart;
+  }
+}

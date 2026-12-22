@@ -86,6 +86,19 @@ describe('Identity over HTTP', () => {
       .expect(200, saved.body);
     await alice.post('/mcp').send({}).expect(401);
     await alice.get('/api/restaurants/R001/menu').expect(200);
+    await alice.post('/api/cart/items').send({ dish_id: 'D0001' }).expect(200);
+    const { body: preview } = await alice
+      .post('/api/orders/preview')
+      .send({})
+      .expect(200);
+    await alice
+      .put('/api/profile')
+      .send({ ...data, address: 'New address' })
+      .expect(200);
+    await alice
+      .post('/api/orders')
+      .send({ confirmation_id: preview.confirmation_id })
+      .expect(409);
     const updated = await alice
       .put('/api/profile')
       .send({ ...profile, address: 'Updated', budget: 100 })
@@ -95,6 +108,9 @@ describe('Identity over HTTP', () => {
       lat: null,
       lng: null,
     });
+    expect((await alice.get('/api/cart')).body.checkout_ready).toBe(false);
+    await alice.post('/api/orders/preview').send({}).expect(409);
+    await alice.delete('/api/cart/items/D0001').expect(200);
     await request(api)
       .get('/api/profile')
       .auth(second.body.token, { type: 'bearer' })

@@ -62,7 +62,7 @@ Better Auth owns users, password accounts, sessions and verification records. A 
 
 Each profile has at most one active MCP credential. The server returns 32 random bytes encoded as base64url once, stores the SHA-256 digest and enforces a 24-hour expiry. Issuing a new credential replaces the previous digest. Signing out ends the browser session. Independent MCP credentials remain valid until rotated or expired. Each authenticated request loads the current profile so a budget or diet change applies immediately.
 
-The stateless MCP transport constructs both tools for one authenticated request and closes after the response. This keeps each caller's profile out of shared mutable state. POST carries JSON-RPC over Streamable HTTP. GET and DELETE return 405 because there is no persistent event stream or session.
+The stateless MCP transport registers the tools for one authenticated request and closes after the response. This keeps each caller's profile out of shared mutable state. POST carries JSON-RPC over Streamable HTTP. GET and DELETE return 405 because there is no persistent event stream or session.
 
 ### Discovery rules
 
@@ -71,6 +71,51 @@ The stateless MCP transport constructs both tools for one authenticated request 
 - A dish must fit both the profile budget and any requested maximum. Cart totals and the additional ₹2,000 approval belong to Phase 3.
 - ETA is prep minutes plus rounded-up travel minutes at an assumed 25 km/h using Haversine distance. The preferred destination is the supplied coordinate pair. For city-only profiles or an address without coordinates, the fallback is the mean location of the city's v1 restaurants. Free text addresses are stored without geocoding.
 - Rank restaurants by rating, travel time and ID. Rank dishes by rating, price and ID. Search returns up to three dishes per restaurant. The menu returns every eligible dish, including an empty list if none qualify.
+
+## Phase 3 · Ordering
+
+I wanted the same safety checks whether a person orders through Genie or another MCP client. Both transports pass an authenticated profile ID to the [cart service](backend/src/modules/ordering/cart.service.ts) and [order service](backend/src/modules/ordering/orders.service.ts). Neither accepts a client-supplied price, owner or delivery estimate.
+
+```text
+Profile ──┬── cart_items       one row per dish and profile
+          ├── confirmations    at most one current preview
+          └── orders           original cart, destination and timestamps
+```
+
+### Why the cart schema uses anyOf
+
+During local testing I saw three portability warnings on `place_order` in MCP Inspector. Eight tools share the [cart schema](backend/src/modules/ordering/contracts.ts), so the same warnings appeared across the ordering flow. I wanted one fix that kept the response shape intact. For example, an empty cart still returns `"restaurant_id": null`. Omitting the field would change what clients receive.
+
+Describing the string before calling `.nullable()` makes the installed Zod version emit separate string and null branches under `anyOf`. This avoids a custom schema converter, but the output depends on Zod's conversion behavior. The [MCP test](backend/src/modules/mcp/discovery.e2e-spec.ts) checks what clients receive from `tools/list` and verifies the values in empty and populated carts.
+
+### Why the cart locks the profile
+
+There may be no cart rows on the first add. Locking the existing profile row inside the PostgreSQL transaction serializes competing edits even then. Two ₹343 additions can each look affordable against an empty ₹500 cart. The [concurrency test](backend/src/modules/ordering/ordering.e2e-spec.ts) sends both together and expects one success, one conflict and ₹343 in the cart.
+
+The implementation rebuilds the small cart from dish IDs and quantities. It reads current catalogue rows under shared locks, checks the [same restrictions as discovery](backend/src/modules/catalogue/policy.ts) and enforces the total budget. Invalid swaps roll back. Removal stays available if an existing item becomes unsafe. A single restaurant keeps ETA simple. Dishes are assumed to cook in parallel, so ETA is the longest prep time plus one trip. Totals are the sum of listed rupee prices times quantities.
+
+### Why checkout requires a preview ID
+
+1. Preview stores the itemized cart as JSONB with a random UUID and a five-minute expiry. Only the latest preview is valid. An edit invalidates it even if a second edit restores the original quantities. Saving a profile also invalidates it.
+2. Placement locks the same profile, reloads prices and availability, and checks the ID, owner, expiration and snapshot. A changed price requires a new preview.
+3. At ₹2,000 one approval suffices. Above that amount, the first call records that a second approval is pending. An early second-approval flag fails. Retrying the first call still creates no order. The second call must use the same ID and explicitly confirm the high value.
+4. In one transaction, placement saves the cart and destination, consumes the preview and empties the cart. When two clients race with the same ID, only one creates an order. The other receives a conflict.
+
+These checks establish the sequence of requests. The server cannot prove a human said yes inside another assistant. External clients must ask, and Genie will need a separate user turn for each approval. The order stores a snapshot so a later menu or address change cannot rewrite history.
+
+### Restart-safe simulation
+
+The [simulator](backend/src/modules/ordering/lifecycle.ts) derives status on each read from the database clock and stored placement time. It needs no scheduler. Simulation time is compressed independently of the quoted ETA.
+
+| Seconds since placement | Status           | Can cancel |
+| ----------------------- | ---------------- | ---------- |
+| 0–14                    | PLACED           | Yes        |
+| 15–44                   | ACCEPTED         | Yes        |
+| 45–89                   | PREPARING        | No         |
+| 90–119                  | OUT_FOR_DELIVERY | No         |
+| 120+                    | DELIVERED        | No         |
+
+Cancellation locks the owned order and records a terminal timestamp. Repeated cancellation returns the same timestamp. Foreign orders and nonexistent orders both return 404. Live push updates are planned for F20.
 
 ## Environment boundaries
 
@@ -90,6 +135,6 @@ REST clients ──────────────────────�
 
 Use one deployable NestJS app and a single database. This keeps the web agent and independent clients on the same rules and makes checkout atomic. A single model factory leaves room to change providers. Use SQL filters for the small structured catalogue.
 
-User identity must come from authentication. The server will enforce ownership, dietary limits and order confirmation independently of model output. Genie will wait for explicit user approval. An external MCP client is responsible for obtaining human consent before using a valid confirmation ID.
+The next step is to connect Genie through the verified MCP tools and measure agent behavior against the supplied intents.
 
 See the [build order](docs/build-order.md) for the feature sequence and checks.
