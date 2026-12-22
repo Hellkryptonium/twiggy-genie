@@ -1,0 +1,9 @@
+**/dist
+**/coverage
+**/node_modules
+database/migrations
+pnpm-lock.yaml
+twiggy_genie_v1
+backend/AGENTS.md
+/AGENTS.md
+/mcp.json

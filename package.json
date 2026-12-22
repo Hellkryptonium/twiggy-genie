@@ -1,0 +1,33 @@
+{
+  "name": "twiggy-genie",
+  "private": true,
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "prepare": "pnpm --dir database build",
+    "dev": "pnpm --dir backend start:dev",
+    "build": "pnpm -r build",
+    "lint": "oxlint --type-aware backend/src database/src database/seed database/drizzle.config.ts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "test:e2e": "pnpm --dir backend test:e2e",
+    "db:up": "docker compose up -d --wait postgres",
+    "db:stop": "docker compose stop postgres",
+    "db:generate": "pnpm --dir database generate",
+    "db:migrate": "pnpm --dir database migrate",
+    "db:seed": "pnpm --dir database seed",
+    "db:verify": "pnpm --dir database verify",
+    "staging:setup": "node database/seed/staging.ts setup",
+    "staging:migrate": "node database/seed/staging.ts migrate",
+    "staging:verify": "node database/seed/staging.ts verify"
+  },
+  "devDependencies": {
+    "oxlint": "^1.58.0",
+    "oxlint-tsgolint": "^7.0.2001",
+    "prettier": "^3.4.2"
+  }
+}
