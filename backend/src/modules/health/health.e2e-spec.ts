@@ -3,6 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
 import { AppModule } from '../../app.module.js';
+import { configureApp } from '../../configure-app.js';
 
 describe('Health endpoint (e2e)', () => {
   let app: INestApplication<App>;
@@ -13,7 +14,7 @@ describe('Health endpoint (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
+    configureApp(app);
     await app.init();
   });
 
