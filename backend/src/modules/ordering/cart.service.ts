@@ -16,7 +16,11 @@ import { eq, inArray } from 'drizzle-orm';
 import { Database } from '../../database/database.service.js';
 import { publicProfile } from '../identity/identity.service.js';
 import type { Profile } from '../identity/profile.js';
-import { dishRestriction, travelMinutes } from '../catalogue/policy.js';
+import {
+  dishRestriction,
+  HIGH_VALUE,
+  travelMinutes,
+} from '../catalogue/policy.js';
 import type { Cart, Edit } from './contracts.js';
 
 type Transaction = Parameters<Parameters<Database['db']['transaction']>[0]>[0];
@@ -48,7 +52,12 @@ export function requireReady(cart: Cart) {
   if (blocked)
     throw new ConflictException(`${blocked.dish_id}: ${blocked.restriction}`);
   if (cart.total > cart.budget)
-    throw new ConflictException('Cart exceeds your budget');
+    throw new ConflictException(
+      `Cart total ₹${cart.total} exceeds your budget of ₹${cart.budget}. Reduce the quantity or review your budget.` +
+        (cart.total > HIGH_VALUE
+          ? ' Orders above ₹2,000 also require a second approval.'
+          : ''),
+    );
 }
 
 @Injectable()

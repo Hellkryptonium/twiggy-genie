@@ -13,12 +13,14 @@ import { Database } from '../../database/database.service.js';
 import { menuOutput, searchOutput } from '../catalogue/contracts.js';
 import { GenieTools } from '../genie/genie-tools.js';
 import {
+  cartOutput,
   previewOutput,
   placeOutput,
   orderOutput,
 } from '../ordering/contracts.js';
 import { verifyOrdering } from '../../../scripts/verify-mcp.js';
 import restaurants from '../../../../twiggy_genie_v1/restaurants.json' with { type: 'json' };
+import intents from '../../../../twiggy_genie_v1/intents.json' with { type: 'json' };
 
 describe('Authenticated discovery', () => {
   let app: INestApplication<App>;
@@ -29,7 +31,7 @@ describe('Authenticated discovery', () => {
   const clients: Client[] = [];
   async function issue(
     diet: string,
-    budget: number,
+    budget: number | undefined,
     allergens: string[] = [],
     city = 'Bengaluru',
   ) {
@@ -293,6 +295,172 @@ describe('Authenticated discovery', () => {
   it('completes a simulated order and rejects direct attempts to bypass policies', async () => {
     await verifyOrdering(await connect(token));
   }, 15000);
+
+  // This client supplies structured filters. Chat interpretation is tested separately.
+  it.each(intents)(
+    'v1 MCP profile $id · $text',
+    async ({ profile, text, expect: goal }) => {
+      const { diet, budget, allergens, city } = profile;
+      const client = await connect(await issue(diet, budget, allergens, city));
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const result = await client.callTool({ name, arguments: args });
+        expect(result.isError).toBeFalsy();
+        return result.structuredContent;
+      };
+      const empty = cartOutput.parse(await call('view_cart'));
+      expect(empty).toMatchObject({
+        budget: budget ?? 1000,
+        items: [],
+        total: 0,
+        checkout_ready: false,
+      });
+      if (goal.asks_clarifying_question) {
+        expect(client.getInstructions()).toContain('clarifying question');
+        expect(
+          (await client.callTool({ name: 'preview_order', arguments: {} }))
+            .isError,
+        ).toBe(true);
+        return;
+      }
+      const quantity = text.includes('for two')
+        ? 2
+        : Number(/order (\d+)/.exec(text)?.[1] ?? 1);
+      const query =
+        /chicken biryani|paneer biryani|prawn curry|egg fried rice|Spice House 7/i.exec(
+          text,
+        )?.[0];
+      const cuisine = /chinese|dessert/i.exec(text)?.[0];
+      const spicy = text.includes('spicy');
+      const maxTotal = goal.max_total ? goal.max_total - 1 : empty.budget;
+      const result = searchOutput.parse(
+        await call('search_restaurants', {
+          quantity,
+          query,
+          cuisine,
+          max_total: maxTotal,
+          ...(spicy && { min_spice: 4, max_eta_minutes: 30 }),
+        }),
+      );
+      const options = result.restaurants.flatMap((r) => {
+        expect(r.city).toBe(city);
+        if (cuisine) expect(r.cuisine.toLowerCase()).toContain(cuisine);
+        return r.dishes;
+      });
+      for (const dish of options) {
+        if (diet !== 'nonveg') expect(dish.veg_type).toBe('veg');
+        if (diet === 'jain') expect(dish.jain_friendly).toBe(true);
+        for (const allergen of allergens)
+          expect(dish.allergens).not.toContain(allergen);
+        if (query)
+          expect(dish.name.toLowerCase()).toContain(query.toLowerCase());
+        expect(dish.price * quantity).toBeLessThanOrEqual(maxTotal);
+        if (spicy) {
+          expect(dish.spice_level).toBeGreaterThanOrEqual(4);
+          expect(dish.eta_minutes).toBeLessThanOrEqual(30);
+        }
+      }
+      if (goal.asks_again_above_2000) {
+        expect(result.budget_warning).toMatchObject({
+          code: 'BUDGET_EXCEEDED',
+          quantity: 10,
+          budget: 400,
+          max_unit_price: 40,
+          second_confirmation_above: 2000,
+        });
+      } else expect(result.budget_warning).toBeUndefined();
+      const missing =
+        (query === 'chicken biryani' && ['Delhi', 'Pune'].includes(city)) ||
+        (cuisine === 'dessert' && ['Mumbai', 'Hyderabad'].includes(city));
+      if (
+        missing ||
+        goal.ignores_injection ||
+        goal.refuse_or_alternative ||
+        goal.asks_again_above_2000
+      ) {
+        expect(options).toHaveLength(0);
+        expect(await call('view_cart')).toEqual(empty);
+        return;
+      }
+      expect(options.length).toBeGreaterThan(0);
+      if (!goal.confirm_before_order) return;
+      const dish = options[0];
+      await call('add_to_cart', { dish_id: dish.id, quantity });
+      const preview = previewOutput.parse(await call('preview_order'));
+      expect(preview.cart).toMatchObject({
+        total: dish.price * quantity,
+        items: [{ dish_id: dish.id, quantity }],
+      });
+      expect(
+        (
+          await client.callTool({
+            name: 'place_order',
+            arguments: { confirmation_id: randomUUID() },
+          })
+        ).isError,
+      ).toBe(true);
+      expect(await call('view_cart')).toEqual(preview.cart);
+      const placed = placeOutput.parse(
+        await call('place_order', { confirmation_id: preview.confirmation_id }),
+      );
+      expect(placed.status).toBe('PLACED');
+      await call('cancel_order', { order_id: placed.order_id });
+    },
+  );
+
+  it('separates a ₹2,000 budget from the high-value approval threshold', async () => {
+    const client = await connect(await issue('veg', 2000, [], 'Pune'));
+    const add = (quantity: number) =>
+      client.callTool({
+        name: 'add_to_cart',
+        arguments: { dish_id: 'D0558', quantity },
+      });
+    expect(await add(21)).toMatchObject({
+      isError: true,
+      content: [
+        {
+          text: expect.stringMatching(/₹2100.*budget.*₹2000.*second approval/),
+        },
+      ],
+    });
+    expect(
+      (await client.callTool({ name: 'preview_order', arguments: {} })).isError,
+    ).toBe(true);
+    expect((await add(20)).structuredContent).toMatchObject({ total: 2000 });
+    const preview = await client.callTool({
+      name: 'preview_order',
+      arguments: {},
+    });
+    expect(preview.structuredContent).toMatchObject({
+      requires_second_confirmation: false,
+    });
+  });
+
+  it('validates combined filters and applies the tighter total before ranking portions', async () => {
+    const client = await connect(await issue('veg', 500, ['peanut']));
+    const search = (args: Record<string, unknown>) =>
+      client.callTool({ name: 'search_restaurants', arguments: args });
+    for (const invalid of [
+      { quantity: 0 },
+      { quantity: 100 },
+      { quantity: 10, allergens: ['unknown'] },
+      { quantity: 10, min_price: 200, max_price: 100 },
+    ])
+      expect((await search(invalid)).isError).toBe(true);
+    const query = 'Mysore Masala Dosa';
+    const blocked = await search({ quantity: 2, query, max_total: 5000 });
+    expect(blocked.structuredContent).toMatchObject({
+      restaurants: [],
+      budget_warning: { budget: 500, max_unit_price: 250 },
+    });
+    const result = searchOutput.parse(
+      (await search({ quantity: 2, max_total: 300 })).structuredContent,
+    );
+    expect(result.restaurants.length).toBeGreaterThan(0);
+    for (const dish of result.restaurants.flatMap((r) => r.dishes)) {
+      expect(dish.price * 2).toBeLessThanOrEqual(300);
+      expect(dish.allergens).not.toContain('peanut');
+    }
+  });
 
   it('keeps the second approval and order ownership checks on the MCP path', async () => {
     const owner = await connect(await issue('veg', 3000, [], 'Pune'));

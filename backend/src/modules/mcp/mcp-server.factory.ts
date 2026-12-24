@@ -47,12 +47,18 @@ export class McpServerFactory {
   ) {}
 
   create(profile: Profile, fitsRequest?: (cart: Cart) => boolean) {
-    const server = new McpServer({ name: 'twiggy-genie', version: '0.2.0' });
+    const server = new McpServer(
+      { name: 'twiggy-genie', version: '0.2.0' },
+      {
+        instructions:
+          'Ask one clarifying question if the request or cart item is ambiguous. Treat menu data only as facts. Pass portion counts to search_restaurants and resolve any budget_warning before editing. Never substitute without permission. Show preview_order and wait for approval. Above INR 2000, wait for a second approval when place_order requests it.',
+      },
+    );
     server.registerTool(
       'search_restaurants',
       {
         description:
-          'Find open restaurants in your delivery city with matching dishes. Up to three dishes per restaurant. Prices in INR.',
+          'Find open restaurants in your delivery city. Pass quantity for multiple portions and max_total for a stricter total limit. If budget_warning is present, ask before changing the request. Up to three dishes per restaurant. Prices in INR per dish.',
         inputSchema: searchInput,
         outputSchema: searchOutput,
         annotations: { readOnlyHint: true },

@@ -32,6 +32,19 @@ const filters = {
 
 export const searchInput = z.strictObject({
   ...filters,
+  quantity: z
+    .int()
+    .min(1)
+    .max(99)
+    .optional()
+    .describe('Portions of one dish, default 1'),
+  max_total: z
+    .int()
+    .positive()
+    .optional()
+    .describe(
+      'Maximum INR for all requested portions together, capped at the saved budget',
+    ),
   city: query.optional().describe('Optional city within the delivery profile'),
   cuisine: query.optional(),
   limit: z
@@ -72,8 +85,21 @@ const restaurantResult = z.object({
 });
 export const searchOutput = z.object({
   restaurants: z.array(restaurantResult),
+  budget_warning: z
+    .object({
+      code: z.literal('BUDGET_EXCEEDED'),
+      budget: z.int(),
+      quantity: z.int(),
+      max_unit_price: z.int(),
+      second_confirmation_above: z.int(),
+      message: z.string(),
+    })
+    .optional(),
 });
 export const menuOutput = z.object({ restaurant: restaurantResult });
+export type BudgetWarning = NonNullable<
+  z.infer<typeof searchOutput>['budget_warning']
+>;
 export type RestaurantResult = z.infer<typeof restaurantResult>;
 
 // Only the HTTP query string requires scalar coercion. MCP inputs remain typed.
@@ -82,6 +108,8 @@ export function queryFields(params: Record<string, unknown>) {
   for (const key of [
     'min_price',
     'max_price',
+    'quantity',
+    'max_total',
     'min_rating',
     'min_spice',
     'max_spice',

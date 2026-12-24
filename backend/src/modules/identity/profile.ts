@@ -44,7 +44,7 @@ export function normalizeAllergen(value: string) {
   }
 }
 
-export const evalProfile = z.strictObject({
+const profileFields = z.strictObject({
   diet: dietName,
   budget: z.int().positive().max(2147483647),
   city: z
@@ -62,7 +62,12 @@ export const evalProfile = z.strictObject({
     .transform((values) => [...new Set(values)]),
 });
 
-export const webProfile = evalProfile
+// Match the evaluation runner when a v1 profile omits its budget.
+export const evalProfile = profileFields.extend({
+  budget: profileFields.shape.budget.default(1000),
+});
+
+export const webProfile = profileFields
   .extend({
     address: z.string().trim().min(1).max(500),
     lat: z.number().min(-90).max(90).nullable().default(null),

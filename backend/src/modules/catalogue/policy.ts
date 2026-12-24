@@ -8,6 +8,8 @@ import {
 type Dish = typeof dishes.$inferSelect;
 type Restaurant = typeof restaurants.$inferSelect;
 
+export const HIGH_VALUE = 2000;
+
 export function permitsDiet(
   diet: Profile['diet'],
   dish: Pick<Dish, 'veg_type' | 'jain_friendly'>,

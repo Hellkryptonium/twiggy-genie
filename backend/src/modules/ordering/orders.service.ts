@@ -17,8 +17,7 @@ import {
 import { CartService, requireReady } from './cart.service.js';
 import { Database } from '../../database/database.service.js';
 import { statusAt } from './lifecycle.js';
-
-const HIGH_VALUE = 2000;
+import { HIGH_VALUE } from '../catalogue/policy.js';
 
 @Injectable()
 export class OrdersService {
