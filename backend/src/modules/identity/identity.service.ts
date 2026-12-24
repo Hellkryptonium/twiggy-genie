@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
+  PreconditionFailedException,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
@@ -57,6 +59,10 @@ export function publicProfile(row?: typeof profiles.$inferSelect): Profile {
   };
 }
 
+export function profileTag(profile: Profile) {
+  return '"' + digest(JSON.stringify(profile)) + '"';
+}
+
 @Injectable()
 export class IdentityService {
   private readonly auth;
@@ -84,21 +90,47 @@ export class IdentityService {
     this.handler = toNodeHandler(this.auth);
   }
 
-  async webUser(req: Request) {
+  private async webSession(req: Pick<Request, 'headers'>) {
     const current = await this.auth.api.getSession({
       headers: fromNodeHeaders(req.headers),
     });
     if (!current) throw new UnauthorizedException();
-    return current.user.id;
+    // An unfinished profile has no ID or ETag to detect a switch in another tab.
+    const expected = req.headers['x-user-id'];
+    if (expected !== undefined && expected !== current.user.id)
+      throw new ConflictException('Active account changed');
+    return current;
   }
 
-  async saveProfile(userId: string, data: z.infer<typeof webProfile>) {
+  async webUser(req: Pick<Request, 'headers'>) {
+    return (await this.webSession(req)).user.id;
+  }
+
+  async saveProfile(
+    userId: string,
+    data: z.infer<typeof webProfile>,
+    createOnly = false,
+    ifMatch?: string,
+  ) {
     return this.database.db.transaction(async (tx) => {
-      const [row] = await tx
-        .insert(profiles)
-        .values({ ...data, userId })
-        .onConflictDoUpdate({ target: profiles.userId, set: data })
-        .returning();
+      // Compare under the same lock used by checkout, including the profile ID.
+      if (ifMatch !== undefined) {
+        const [current] = await tx
+          .select()
+          .from(profiles)
+          .where(eq(profiles.userId, userId))
+          .for('update');
+        if (!current || profileTag(publicProfile(current)) !== ifMatch)
+          throw new PreconditionFailedException('Profile changed');
+      }
+      const insert = tx.insert(profiles).values({ ...data, userId });
+      // Two setup tabs can see the same missing profile. Only the first may create it.
+      const [row] = await (
+        createOnly
+          ? insert.onConflictDoNothing({ target: profiles.userId })
+          : insert.onConflictDoUpdate({ target: profiles.userId, set: data })
+      ).returning();
+      if (!row) throw new PreconditionFailedException('Profile already exists');
       await tx.delete(confirmations).where(eq(confirmations.profileId, row.id));
       return publicProfile(row);
     });
@@ -138,11 +170,15 @@ export class IdentityService {
       if (!row) throw new UnauthorizedException();
       return publicProfile(row);
     }
-    const userId = await this.webUser(req);
+    return (await this.webContext(req)).profile;
+  }
+
+  async webContext(req: Pick<Request, 'headers'>) {
+    const { user, session } = await this.webSession(req);
     const [row] = await this.database.db
       .select()
       .from(profiles)
-      .where(eq(profiles.userId, userId));
-    return publicProfile(row);
+      .where(eq(profiles.userId, user.id));
+    return { profile: publicProfile(row), sessionId: session.id };
   }
 }

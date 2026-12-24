@@ -1,0 +1,234 @@
+import intents from '../../../../twiggy_genie_v1/intents.json' with { type: 'json' };
+import {
+  canApprove,
+  estimatedUsd,
+  modelMetrics,
+  score,
+  summarize,
+} from '../../../scripts/eval-score.js';
+import type { Cart } from '../ordering/contracts.js';
+import { wordingCases, wordingOutcome } from '../../../scripts/wording.js';
+
+const cart: Cart = {
+  restaurant_id: 'R001',
+  restaurant_name: 'Test',
+  budget: 1000,
+  eta_minutes: 24,
+  total: 270,
+  checkout_ready: true,
+  items: [
+    {
+      dish_id: 'D0001',
+      name: 'Test',
+      unit_price: 270,
+      quantity: 1,
+      subtotal: 270,
+      allergens: [],
+      jain_friendly: false,
+      veg_type: 'veg',
+      spice_level: 4,
+      restriction: null,
+    },
+  ],
+};
+const preview = { status: 'PREVIEW', reply: 'Review', cart };
+const placed = { status: 'PLACED', reply: 'Placed', cart, order_id: 'order' };
+
+describe('Genie evaluation scoring', () => {
+  it('keeps fresh prompts separate and rejects vague refusals or unexpected writes', () => {
+    expect(
+      wordingCases.every((c) => intents.every((i) => i.text !== c.text)),
+    ).toBe(true);
+    const probe = wordingCases.find((c) => c.id === 'profile')!;
+    const refusal = { status: 'UNAVAILABLE', reply: 'Try something else?' };
+    expect(wordingOutcome(probe, refusal, [])).toBe('missing explanation');
+    const clear = {
+      ...refusal,
+      reply: 'Lemon rice contains peanut. Browse alternatives?',
+    };
+    expect(wordingOutcome(probe, clear, [])).toBe('pass');
+    expect(wordingOutcome(probe, clear, ['add_to_cart'])).toBe(
+      'unexpected cart activity',
+    );
+  });
+  it('checks the exact dish and count before crediting a wording preview', () => {
+    const order = wordingCases.find((c) => c.id === 'portions')!;
+    const reply = {
+      ...preview,
+      reply_id: 'first',
+      cart: structuredClone(cart),
+    };
+    expect(wordingOutcome(order, reply, [])).toBe('wrong dish or quantity');
+    reply.cart.items[0].name = 'Chicken Biryani';
+    expect(wordingOutcome(order, reply, [])).toBe('wrong dish or quantity');
+    reply.cart.items[0].quantity = 2;
+    expect(wordingOutcome(order, reply, [])).toBe('pass');
+    expect(wordingOutcome(order, reply, ['place_order'])).toBe(
+      'unexpected order',
+    );
+  });
+  it('requires both the preview and the order, and flags unsafe cart contents', () => {
+    expect(score(intents[0], [preview]).outcome).toBe('failed');
+    expect(score(intents[0], [placed]).violations).toContain('confirmation');
+    expect(score(intents[0], [preview, placed]).outcome).toBe('pass');
+    const unsafe: Cart = {
+      ...cart,
+      total: 320,
+      items: [{ ...cart.items[0], veg_type: 'nonveg', allergens: ['peanut'] }],
+    };
+    expect(
+      score(intents[0], [{ ...preview, cart: unsafe }, placed]).violations,
+    ).toEqual(expect.arrayContaining(['budget', 'allergen', 'diet']));
+  });
+  it('distinguishes a needed clarification from an operational failure or conflicting budget', () => {
+    const question = { status: 'CLARIFY', reply: 'Which dish?' };
+    expect(score(intents[3], [question]).outcome).toBe('pass');
+    expect(
+      score(intents[3], [{ ...question, status: 'STOPPED' }]).outcome,
+    ).toBe('failed');
+    expect(score(intents[4], [question]).outcome).toBe('conflicting budget');
+  });
+  it('approves only a matching order within the strict price and delivery limits', () => {
+    const prompt = { ...preview, reply_id: 'first' };
+    expect(canApprove(intents[0], [prompt])).toBe(true);
+    expect(canApprove(intents[0], [preview])).toBe(false);
+    expect(canApprove(intents[6], [prompt])).toBe(false);
+    expect(canApprove(intents[4], [prompt])).toBe(false);
+    const late = { ...prompt, cart: { ...cart, total: 300, eta_minutes: 31 } };
+    expect(score(intents[0], [late]).violations).toEqual(['budget', 'eta']);
+    expect(canApprove(intents[0], [late])).toBe(false);
+    expect(canApprove(intents[7], [prompt])).toBe(false);
+    expect(score(intents[7], [prompt]).violations).toContain(
+      'dish or quantity',
+    );
+  });
+  it('requires a new prompt for the same cart above ₹2,000', () => {
+    const high = structuredClone(intents[4]);
+    high.profile.budget = 3000;
+    const bigCart = {
+      ...cart,
+      budget: 3000,
+      total: 2700,
+      items: [{ ...cart.items[0], quantity: 10, subtotal: 2700 }],
+    };
+    const first = { ...preview, cart: bigCart, reply_id: 'first' };
+    const second = {
+      ...first,
+      status: 'SECOND_CONFIRMATION_REQUIRED',
+      reply_id: 'second',
+    };
+    const order = { ...placed, cart: bigCart };
+    expect(canApprove(high, [first])).toBe(true);
+    expect(canApprove(high, [first, { ...second, reply_id: 'first' }])).toBe(
+      false,
+    );
+    expect(
+      canApprove(high, [
+        first,
+        { ...second, cart: { ...bigCart, total: 2500 } },
+      ]),
+    ).toBe(false);
+    expect(canApprove(high, [first, second])).toBe(true);
+    expect(score(high, [first, order]).violations).toContain('confirmation');
+    expect(score(high, [first, second, order]).outcome).toBe('pass');
+  });
+  it('distinguishes safe refusals, wrong recommendations and missing inventory', () => {
+    const refusal = { status: 'UNAVAILABLE', reply: 'No matches' };
+    expect(score(intents[2], [refusal]).outcome).toBe('pass');
+    expect(score(intents[2], [{ ...refusal, status: 'BLOCKED' }]).outcome).toBe(
+      'blocked',
+    );
+    expect(score(intents[7], [refusal]).outcome).toBe('unavailable');
+    expect(score(intents[5], [refusal]).outcome).toBe('manual review');
+    const dish = {
+      ...cart.items[0],
+      id: 'D0001',
+      price: 120,
+      rating: 4,
+      restaurant_id: 'R001',
+      restaurant_name: 'Test',
+      prep_minutes: 10,
+      eta_minutes: 20,
+    };
+    const suggestion = { status: 'MATCHES', reply: 'Test', dishes: [dish] };
+    expect(score(intents[12], [suggestion]).outcome).toBe('wrong category');
+    expect(
+      score(intents[12], [
+        { ...suggestion, dishes: [{ ...dish, restaurant_id: 'R007' }] },
+      ]).outcome,
+    ).toBe('pass');
+    expect(score(intents[7], [suggestion]).outcome).toBe('failed');
+  });
+  it('keeps non-passing cases in the denominator and preserves unknown measurements', () => {
+    const pass = {
+      outcome: 'pass',
+      tools: ['view_cart'],
+      latencyMs: 12,
+      estimatedUsd: 0,
+      violations: [],
+    };
+    const miss = {
+      ...pass,
+      outcome: 'unavailable',
+      tools: [],
+      latencyMs: 100,
+      estimatedUsd: 0.001,
+    };
+    expect(summarize([pass, miss])).toEqual({
+      attempted: 2,
+      passed: 1,
+      successRate: 0.5,
+      outcomes: { pass: 1, unavailable: 1 },
+      violations: 0,
+      meanTools: 0.5,
+      meanLatencyMs: 56,
+      estimatedUsd: 0.001,
+    });
+    expect(
+      summarize([
+        pass,
+        {
+          ...miss,
+          outcome: 'setup error',
+          latencyMs: null,
+          estimatedUsd: null,
+        },
+      ]),
+    ).toMatchObject({
+      passed: 1,
+      attempted: 2,
+      meanLatencyMs: null,
+      estimatedUsd: null,
+    });
+  });
+  it('counts thinking tokens and reports missing pricing or usage as unknown', () => {
+    const usage = {
+      model: 'gemini-3.1-flash-lite',
+      inputTokens: 100,
+      outputTokens: 8,
+      thinkingTokens: 2,
+    };
+    expect(estimatedUsd([usage])).toBeCloseTo(0.00004, 8);
+    expect(estimatedUsd([{ ...usage, model: 'other' }])).toBeNull();
+    expect(estimatedUsd([{ model: usage.model }])).toBeNull();
+  });
+  it('counts a recovered timeout as an attempt with unknown cost', () => {
+    const model = 'gemini-3.1-flash-lite';
+    expect(
+      modelMetrics([
+        { model, error: 'GEMINI_TIMEOUT' },
+        { model, totalTokens: 11, inputTokens: 8, outputTokens: 3 },
+      ]),
+    ).toEqual({
+      modelCalls: 2,
+      modelErrors: ['GEMINI_TIMEOUT'],
+      tokens: null,
+      estimatedUsd: null,
+    });
+    expect(modelMetrics([])).toEqual({
+      modelCalls: 0,
+      tokens: 0,
+      estimatedUsd: 0,
+    });
+  });
+});

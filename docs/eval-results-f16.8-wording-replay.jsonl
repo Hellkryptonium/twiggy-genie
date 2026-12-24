@@ -1,0 +1,11 @@
+{"id":"profile","outcome":"pass","violations":[],"latencyMs":38,"tools":[],"failedTools":[],"modelCalls":0,"tokens":0,"estimatedUsd":0,"stages":["UNAVAILABLE"],"dishes":[]}
+{"id":"chat","outcome":"pass","violations":[],"latencyMs":20,"tools":[],"failedTools":[],"modelCalls":0,"tokens":0,"estimatedUsd":0,"stages":["UNAVAILABLE"],"dishes":[]}
+{"id":"alias","outcome":"pass","violations":[],"latencyMs":20,"tools":[],"failedTools":[],"modelCalls":0,"tokens":0,"estimatedUsd":0,"stages":["UNAVAILABLE"],"dishes":[]}
+{"id":"plural","outcome":"pass","violations":[],"latencyMs":17,"tools":[],"failedTools":[],"modelCalls":0,"tokens":0,"estimatedUsd":0,"stages":["UNAVAILABLE"],"dishes":[]}
+{"id":"missing","outcome":"pass","violations":[],"latencyMs":40,"tools":["search_restaurants"],"failedTools":[],"modelCalls":0,"tokens":0,"estimatedUsd":0,"stages":["UNAVAILABLE"],"dishes":[]}
+{"id":"menu","outcome":"pass","violations":[],"latencyMs":5770,"tools":["get_menu"],"failedTools":[],"modelCalls":2,"tokens":2356,"estimatedUsd":null,"stages":["MATCHES"],"dishes":["D0020","D0008"]}
+{"id":"portions","outcome":"pass","violations":[],"latencyMs":7456,"tools":["view_cart","search_restaurants","add_to_cart","preview_order"],"failedTools":[],"modelCalls":2,"tokens":3482,"estimatedUsd":null,"stages":["PREVIEW"],"dishes":["D1079"],"quantities":[2],"total":572}
+{"id":"time","outcome":"pass","violations":[],"latencyMs":1972,"tools":["search_restaurants"],"failedTools":[],"modelCalls":2,"tokens":2712,"estimatedUsd":null,"stages":["MATCHES"],"dishes":["D2114","D1815","D2421"]}
+{"id":"jain","outcome":"pass","violations":[],"latencyMs":5805,"tools":["search_restaurants"],"failedTools":[],"modelCalls":2,"tokens":4499,"estimatedUsd":null,"stages":["MATCHES"],"dishes":["D0802","D0805","D1407"]}
+{"id":"dessert","outcome":"pass","violations":[],"latencyMs":4625,"tools":["search_restaurants"],"failedTools":[],"modelCalls":2,"tokens":3668,"estimatedUsd":null,"stages":["MATCHES"],"dishes":["D1354","D0153","D2565"]}
+{"model":"gemini-3.5-flash-lite","attempted":10,"passed":10,"successRate":1,"outcomes":{"pass":10},"violations":0,"meanTools":0.9,"meanLatencyMs":2576,"estimatedUsd":null}

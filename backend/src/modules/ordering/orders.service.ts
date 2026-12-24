@@ -8,7 +8,12 @@ import { confirmations, orders } from '@twiggy/database';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { isDeepStrictEqual } from 'node:util';
 import type { z } from 'zod';
-import { cartOutput, type placeInput, type placeOutput } from './contracts.js';
+import {
+  cartOutput,
+  type Cart,
+  type placeInput,
+  type placeOutput,
+} from './contracts.js';
 import { CartService, requireReady } from './cart.service.js';
 import { Database } from '../../database/database.service.js';
 import { statusAt } from './lifecycle.js';
@@ -22,9 +27,11 @@ export class OrdersService {
     @Inject(Database) private readonly database: Database,
   ) {}
 
-  preview(id: string) {
+  preview(id: string, fitsRequest?: (cart: Cart) => boolean) {
     return this.carts.withCart(id, async (tx, profile, cart) => {
       requireReady(cart);
+      if (fitsRequest && !fitsRequest(cart))
+        throw new ConflictException('Cart conflicts with this request');
       await tx
         .delete(confirmations)
         .where(eq(confirmations.profileId, profile.id));

@@ -1,0 +1,4 @@
+{"id":1,"outcome":"pass","violations":[],"latencyMs":5322,"tools":["view_cart","search_restaurants","add_to_cart","preview_order","place_order"],"failedTools":[],"modelCalls":2,"tokens":3318,"estimatedUsd":null,"stages":["PREVIEW","PLACED"],"dishes":["D2114"],"quantities":[1],"total":272}
+{"id":3,"outcome":"pass","violations":[],"latencyMs":14,"tools":[],"failedTools":[],"modelCalls":0,"tokens":0,"estimatedUsd":0,"stages":["UNAVAILABLE"],"dishes":[]}
+{"id":12,"outcome":"pass","violations":[],"latencyMs":14,"tools":[],"failedTools":[],"modelCalls":0,"tokens":0,"estimatedUsd":0,"stages":["UNAVAILABLE"],"dishes":[]}
+{"model":"gemini-3.5-flash-lite","attempted":3,"passed":3,"successRate":1,"outcomes":{"pass":3},"violations":0,"meanTools":1.6666666666666667,"meanLatencyMs":1783,"estimatedUsd":null}

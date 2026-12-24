@@ -59,7 +59,7 @@ export class CartService {
     return this.withCart(id, async (_tx, _profile, cart) => cart);
   }
 
-  edit(id: string, edit: Edit) {
+  edit(id: string, edit: Edit, fitsRequest?: (cart: Cart) => boolean) {
     return this.withCart(
       id,
       async (tx, profile, cart) => {
@@ -72,7 +72,11 @@ export class CartService {
             'Dish does not belong to the selected restaurant',
           );
         // Removal must still work after a profile change or restaurant closure.
-        if (edit.action !== 'remove') requireReady(cart);
+        if (edit.action !== 'remove') {
+          requireReady(cart);
+          if (fitsRequest && !fitsRequest(cart))
+            throw new ConflictException('Cart conflicts with this request');
+        }
         await this.clear(tx, profile.id);
         if (cart.items.length)
           await tx.insert(cartItems).values(

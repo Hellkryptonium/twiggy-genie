@@ -1,0 +1,253 @@
+import type { RestaurantResult } from '../catalogue/contracts.js';
+import dishes from '../../../../twiggy_genie_v1/dishes.json' with { type: 'json' };
+import {
+  allergyConflict,
+  commonAllergens,
+  alternativeReply,
+  directSearch,
+  editFor,
+  portionOrder,
+  requestedMenu,
+  requestLimits,
+  needsClarification,
+  type Choice,
+} from './request.js';
+
+const dish: Choice = {
+  id: 'D0001',
+  restaurant_id: 'R001',
+  restaurant_name: 'Test',
+  name: 'Dosa',
+  price: 300,
+  eta_minutes: 22,
+  veg_type: 'veg',
+  jain_friendly: false,
+  allergens: [],
+  spice_level: 4,
+  prep_minutes: 10,
+  rating: 4,
+};
+
+describe('Constraints for one Genie turn', () => {
+  it('only explains allergens present on every v1 variant of each named dish', () => {
+    const names = new Set(
+      dishes.map((d) => d.name.split(' (')[0].toLowerCase()),
+    );
+    for (const name of names) {
+      const variants = dishes.filter(
+        (d) => d.name.split(' (')[0].toLowerCase() === name,
+      );
+      for (const allergen of new Set(variants.flatMap((d) => d.allergens))) {
+        const shared = variants.every((d) => d.allergens.includes(allergen));
+        expect(allergyConflict('Order ' + name, [allergen]), name).toEqual(
+          shared ? { dish: name, allergen } : undefined,
+        );
+      }
+    }
+  });
+  it('does not generalize a single variant’s warning to an entire dish', () => {
+    expect(
+      commonAllergens([
+        { name: 'House Bowl', allergens: ['egg', 'soy'] },
+        { name: 'House Bowl (Large)', allergens: ['soy', 'peanut'] },
+      ]).get('house bowl'),
+    ).toEqual(['soy']);
+  });
+  it.each([
+    [
+      "I can't eat groundnuts. Is lemon-rice an option?",
+      'lemon rice',
+      'peanut',
+    ],
+    [
+      'Could we get Rava Upma? I’m intolerant to gluten.',
+      'rava upma',
+      'gluten',
+    ],
+    ['Milk intolerance here. How about pav bhaji?', 'pav bhaji', 'dairy'],
+    ['Order Kung Pao chicken. I can’t have soya.', 'kung pao chicken', 'soy'],
+  ])('checks a restriction in %s', (text, dish, allergen) => {
+    expect(
+      allergyConflict(text, requestLimits(text).constraints.excluded),
+    ).toEqual({ dish, allergen });
+  });
+  it('recognizes explicit conflicts and leaves exclusions, removals and unrelated dishes alone', () => {
+    const text = 'I have a shellfish allergy. Can you find crab masala?';
+    expect(
+      allergyConflict(text, requestLimits(text).constraints.excluded),
+    ).toEqual({ dish: 'crab masala', allergen: 'shellfish' });
+    expect(allergyConflict('Find prawn curry', ['peanut'])).toBeUndefined();
+    for (const message of [
+      'Remove the prawn curry',
+      'No crab masala',
+      'Show dishes without prawn curry',
+      'Fish fry',
+      'Anything instead of prawn curry',
+    ])
+      expect(allergyConflict(message, ['shellfish']), message).toBeUndefined();
+  });
+  it('recognizes a dish and quantity without treating browsing or questions as consent', () => {
+    expect(portionOrder('Chicken biryani for two')).toEqual({
+      query: 'chicken biryani',
+      quantity: 2,
+    });
+    expect(portionOrder('3 masala dosas please')).toEqual({
+      query: 'masala dosa',
+      quantity: 3,
+    });
+    expect(portionOrder('order 10 paneer biryanis for the office')).toEqual({
+      query: 'paneer biryani',
+      quantity: 10,
+    });
+    for (const phrase of [
+      'Show chicken biryani for two',
+      'Find a dosa for two',
+      'dosa for two?',
+      'do not order a dosa for two',
+      'dosa or idli for two',
+      'make it two',
+      '0 dosas',
+      '100 dosas',
+    ])
+      expect(portionOrder(phrase)).toBeUndefined();
+  });
+  const search = (message: string) =>
+    directSearch(message, requestLimits(message).constraints);
+  it('recognizes a single cuisine or dish with supported search filters', () => {
+    expect(search('Show me desserts under ₹200')).toEqual({
+      cuisine: 'dessert',
+    });
+    expect(search('South Indian up to 300')).toEqual({
+      cuisine: 'south indian',
+    });
+    expect(search('Chinese food, I am allergic to soy')).toEqual({
+      cuisine: 'chinese',
+    });
+    expect(search('Suggest masala dosas without milk under 250')).toEqual({
+      dish: 'masala dosa',
+    });
+    expect(search('I want prawn curry')).toEqual({ dish: 'prawn curry' });
+    expect(search('egg fried rice please')).toEqual({ dish: 'egg fried rice' });
+  });
+  it('only strips exclusions and prices that became active constraints', () => {
+    expect(search('A vegetarian dinner without dairy under 350')).toEqual({
+      meal: true,
+    });
+    expect(search('Jain food, gluten free')).toEqual({ meal: true });
+    expect(directSearch('Chinese food without soy', {})).toBeUndefined();
+    expect(directSearch('dessert under 300', {})).toBeUndefined();
+  });
+  it('leaves edits, comparisons and unrecognized qualifiers to existing flows', () => {
+    for (const text of [
+      'dessert under 20 minutes',
+      'dessert under 150 without dairy',
+      'order dessert under 150',
+      'get me a light Jain lunch',
+      'add egg fried rice',
+      'dosa or idli',
+      'dosa at R001',
+      'vegetarian dinner without sesame',
+      'no egg fried rice please',
+      'something like prawn curry',
+      'chicken biryani for two',
+      'Chinese food, no soy and no gluten',
+      'the cheapest Chinese food',
+    ])
+      expect(search(text), text).toBeUndefined();
+  });
+  it('requires a specific answer to a price or quantity question', () => {
+    const price = { ask: 'price', previousMax: 200 } as const;
+    const count = { ask: 'quantity' } as const;
+    expect(alternativeReply('yes', price)).toBeUndefined();
+    expect(alternativeReply('yes', count)).toBeUndefined();
+    expect(alternativeReply('under 300 and order', price)).toBeUndefined();
+    expect(alternativeReply('under 300', price)).toEqual({
+      quantity: 1,
+      previousMax: 200,
+    });
+    expect(alternativeReply('100', count)).toBeUndefined();
+    expect(alternativeReply('4', count)).toEqual({ quantity: 4 });
+    expect(alternativeReply('yes')).toBeUndefined();
+  });
+  it('asks for a usable preference before running an unfiltered search', () => {
+    expect(needsClarification('something nice')).toBe(true);
+    expect(needsClarification('Please get me something tasty!')).toBe(true);
+    expect(needsClarification('something spicy under 300')).toBe(false);
+    expect(requestLimits('spicy').accepts({ ...dish, spice_level: 2 })).toBe(
+      false,
+    );
+  });
+  it('matches the requested restaurant, cuisine and dish independently of model ranking', () => {
+    const menu: RestaurantResult = {
+      id: 'R007',
+      name: 'Dosa Junction 7',
+      city: 'Bengaluru',
+      cuisine: 'Desserts',
+      is_open: true,
+      rating: 4,
+      travel_minutes: 10,
+      dishes: [],
+    };
+    const dessert = requestedMenu('Find desserts at Dosa Junction 7');
+    expect(dessert?.(menu, 'Gulab Jamun')).toBe(true);
+    expect(dessert?.({ ...menu, cuisine: 'Street Food' }, 'Pani Puri')).toBe(
+      false,
+    );
+    expect(
+      dessert?.({ ...menu, name: 'Dosa Junction 70' }, 'Gulab Jamun'),
+    ).toBe(false);
+    const rice = requestedMenu('Egg fried rice please');
+    const chinese = { ...menu, cuisine: 'Chinese' };
+    expect(rice?.(chinese, 'Egg Fried Rice (Large)')).toBe(true);
+    expect(rice?.(chinese, 'Schezwan Fried Rice')).toBe(false);
+    expect(requestedMenu('a light lunch')).toBeUndefined();
+  });
+  it('distinguishes browsing from requests to change the cart', () => {
+    expect(editFor('Show me a dosa')).toBeUndefined();
+    expect(editFor('Do not order the dosa')).toBeUndefined();
+    expect(editFor('Please order a dosa')).toBe('add_to_cart');
+    expect(editFor('Yes, but make it two')).toBe('update_cart_item');
+    expect(editFor('Remove the dosa')).toBe('remove_from_cart');
+  });
+
+  it('keeps time and rupee limits distinct', () => {
+    expect(requestLimits('less than ₹300').accepts(dish)).toBe(false);
+    expect(
+      requestLimits('less than 30 minutes').constraints.max,
+    ).toBeUndefined();
+    expect(requestLimits('less than 22 minutes').accepts(dish)).toBe(false);
+    expect(requestLimits('under 300').accepts(dish)).toBe(false);
+    expect(requestLimits('within 30 minutes, up to ₹300').accepts(dish)).toBe(
+      true,
+    );
+    expect(requestLimits('in 20 minutes').accepts(dish)).toBe(false);
+    expect(requestLimits('under ₹2,000').accepts(dish)).toBe(true);
+  });
+  it('checks extra dietary exclusions even if the model omits the filter', () => {
+    const first = requestLimits('Keep tree nuts out of my lunch');
+    expect(first.constraints.excluded).toEqual(['tree_nut']);
+    expect(
+      requestLimits('Show more', first.constraints).accepts({
+        ...dish,
+        allergens: ['tree_nut'],
+      }),
+    ).toBe(false);
+    expect(requestLimits('Keep the milk').constraints.excluded).toEqual([]);
+    expect(requestLimits('Jain lunch').accepts(dish)).toBe(false);
+    expect(
+      requestLimits('no groundnuts').accepts({
+        ...dish,
+        allergens: ['peanut'],
+      }),
+    ).toBe(false);
+    expect(
+      requestLimits('a gluten-free snack').accepts({
+        ...dish,
+        allergens: ['gluten'],
+      }),
+    ).toBe(false);
+    expect(
+      requestLimits('without dairy').accepts({ ...dish, allergens: ['dairy'] }),
+    ).toBe(false);
+  });
+});
