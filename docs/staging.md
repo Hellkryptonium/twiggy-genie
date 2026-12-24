@@ -48,7 +48,7 @@ Verification only reads the catalogue. Run unit and E2E tests locally or in CI. 
 ## 3. Deploy the application manually
 
 1. Open the [Render Dashboard](https://dashboard.render.com/) and select **New → Web Service**. Connect GitHub and select `Hellkryptonium/twiggy-genie`.
-2. Use the name `twiggy-genie-staging` if available. Select Node, Singapore and branch `main`. Leave **Root Directory** blank so the build sees the pnpm workspace and both packages.
+2. Use the name `twiggy-genie-staging` if available. Select Node, Singapore and branch `main`. Leave **Root Directory** blank so the build sees the frontend, backend and database packages.
 3. Choose the instance plan. For evaluation, prefer an instance that stays awake. Under **Advanced** or **Settings**, set **Auto-Deploy** to **Off** for the manual migration process.
 4. Generate a fresh secret locally. Store it in the Render environment settings. Keep it stable across releases.
 
@@ -123,3 +123,71 @@ This uses the public evaluation endpoint and an official MCP client. It creates 
 The SDK also checks every published input and output schema for array-valued `type` fields. To check the deployed schemas in Inspector, reconnect to the public `/mcp` endpoint with a staging token and follow the [Inspector steps](../README.md#checks).
 
 For a manual test, create a Pune vegetarian profile with a ₹3,000 budget and no allergens. Add 21 units of D0558. The ₹2,100 preview requires a second approval. Confirm that the first placement returns `SECOND_CONFIRMATION_REQUIRED` and no order ID. Ask again before sending the same ID with `confirm_high_value` set to true. Check the resulting status and cancel within 45 seconds.
+
+## 7. Phase 4 preparation
+
+F17.1 adds [migration 0003](../database/migrations/0003_genie_history.sql) for chat history and approval bindings. Before the manual Render deploy, follow section 5 and run `pnpm staging:migrate` then `pnpm staging:verify` from the tested checkout. No reseed is needed. Deploy the same revision. Keep one instance while the guard against simultaneous turns runs inside NestJS.
+
+The [Gemini smoke test](../README.md#check-genie-locally) and [evaluation runner](evaluations.md) run locally. Render can still serve REST and MCP without a Gemini key. For live chat, set `GEMINI_API_KEY` in Render's server environment and optionally set `GEMINI_MODEL`. Keep the key out of `.env.staging`, frontend builds and CI.
+
+After a manual release, repeat the public SDK check above. Use the [chat example](../README.md#try-genie-chat) with the Render origin and a fresh staging web session. Confirm a search, a cart edit, a preview and a separate yes. Record the SHA and result. Each model call consumes quota. Review usage limits before opening public access.
+
+Before approving, [read the history](../README.md#resume-a-conversation) from the same session. Verify the current total and pending reply ID against the latest preview. A separate login for the same account should return the transcript with `pending: null`. A cart edit should invalidate the old reply ID. Use synthetic messages because transcripts persist in PostgreSQL. Keep automated evaluation traffic on Docker.
+
+F16.3 needs no additional migration or environment variable. On a fresh Mumbai nonvegetarian profile with an empty cart and a ₹1,000 budget, try [the quantity and alternatives walkthrough](../README.md#check-quantity-and-alternatives). Verify the two-portion preview, the read-only search and that accepting other suggestions leaves the cart unchanged. Run `pnpm gemini:verify` locally before a paid evaluation. An HTTP 402 indicates a Gemini billing problem. A working quantity preview alone does not verify model access.
+
+F16.4 uses the same migration and environment. After a manual deploy, run the [Delhi example](../README.md#check-an-unavailable-order) against the Render origin. Check the empty cart after “yes” and the two-portion preview after selection. Use a separate free-form search to verify Gemini because this recovery path uses only MCP.
+
+F16.5 needs no additional migration, configuration or seed change. After a manual deploy, use [Check direct searches](../README.md#check-direct-searches) with a fresh staging account. Verify the MCP trace and empty usage list for both searches. Check Gemini separately with “Find a crispy dosa” and inspect the returned usage.
+
+F16.6 needs no new environment variable or migration. The shared pause lives in memory on the current Render instance. If a provider limit occurs, check the [chat error code and wait time](../README.md#when-gemini-is-slow-or-busy), then try “Find a dosa” during the pause. Check the cart before requesting a fresh preview. Use the [local failure tests](evaluations.md#f166-provider-failures) to simulate errors without exhausting staging quota.
+
+F16.7 is a [local comparison](evaluations.md#f167-flash-lite-comparison). It needs no migration or new variable. A manual model change on Render uses the existing `GEMINI_MODEL` setting. After a change, check `usage.model` on a free-form request and verify a separate preview and approval. Keep the previous model ID available for rollback.
+
+F16.7.1 selects `gemini-3.5-flash-lite` by default. During the manual Render release, change an existing `GEMINI_MODEL=gemini-3.1-flash-lite` override to `gemini-3.5-flash-lite` or remove the override to inherit the default. No migration or reseed is required. After deployment, verify the model on a free-form search. Then repeat [the allergy check](../README.md#check-an-allergy-conflict) on a fresh session. The refusal should use zero model calls. The local switch leaves Render untouched.
+
+F16.8 uses the tracked `twiggy_genie_v1/dishes.json` at startup for explanations. Keep the repository root and v1 seed in the deployment. No new variable or migration is needed. After the manual release, use a fresh Bengaluru profile excluding peanut and ask “Could I get some lemon rice for lunch?” Expect an explanation naming peanut and no cart change. Keep the [full rehearsal](evaluations.md#f168-live-rehearsal) on Docker.
+
+### F18.1 web preview
+
+The existing Render commands build `frontend/dist` and start NestJS. Keep the same service, public `BETTER_AUTH_URL` and `/api/health` check. F18.1 adds no migration or frontend environment variable. Never expose server secrets through `VITE_*`.
+
+After a manual deployment, check the illustration and **Connected** status. Refresh a missing page and use its link home. Confirm that `/api/health` still serves JSON, `/api/missing` returns 404 and an unauthenticated `/mcp` request returns 401. A green health check alone cannot show whether the frontend build was included.
+
+### F18.2 and F18.3 browser accounts and onboarding
+
+Keep the existing server-side `BETTER_AUTH_SECRET` and set `BETTER_AUTH_URL` to the exact public HTTPS origin. Neither change needs a new environment variable, migration or seed step. Deploy the web app and API together so the first-save guard is active.
+
+1. After a manual release, open `/` in incognito. Expect `/login`. Open `/signup` directly and refresh it to check the production page fallback.
+2. Create a test account with unique credentials. Reload `/onboarding`. The session should survive. A profile 404 is expected until setup.
+3. Follow the [Bengaluru example](../README.md#try-the-web-preview) with a synthetic address. Saving writes a profile to staging. Confirm the city appears and the restaurant results respect the saved limits. Reopening `/onboarding` should return to the home page.
+4. Enter a draft, sign out and reload. Verify that the sign-in form returns. Try a wrong password, then the correct one. The old draft should be gone and the saved profile should remain.
+5. If sign-in fails, check the origin and HTTP status. Keep cookies, secrets, addresses and response bodies out of screenshots and logs.
+
+### F18.4 preference edits
+
+Deploy the frontend and API together. This change needs no new environment variables or migration. The editor uses the `ETag` returned by `GET /api/profile` and sends it back in `If-Match`.
+
+1. Choose **Edit** beside **Food profile** in two tabs on the same test account. Confirm the saved city, address, diet, allergens and budget. Change the budget in the first tab, cancel and reopen. The original amount should remain.
+2. Save a different budget in the first tab. Try saving the older form in the second. Expect HTTP 412 and a message to refresh. Reload and check the newer budget.
+3. Sign out and use another test account. Check that the previous address and exclusions are gone. An account without a profile should go to setup even on a direct visit to `/preferences`.
+4. Before release, run the [local profile and checkout tests](../README.md#try-the-web-preview) against Docker. They cover the pending Genie approval and the REST confirmation. The browser checkout controls are planned for F19.2.
+
+### F18.5 signed-in layout
+
+Deploy the UI and API together for the cart account check. No migration, seed or environment change is needed for this step.
+
+1. Sign in with a test account. Check the city, diet, budget and exclusions against the saved profile. The home page should omit the street address.
+2. On desktop, check the cart beside the draft. On a phone, expand **Your cart** above the draft and find **Food profile** below it. Type a draft and choose **Refresh cart**. The text should remain.
+3. Compare the cart with `/api/cart` in the same browser. On a fresh account expect an empty cart. With an existing cart, check the line totals and restrictions. The [populated cart walkthrough](../README.md#check-the-signed-in-cart) uses local Docker.
+4. Sign out and use a second test account. Confirm that the previous cart, preferences and draft are gone. Keep session cookies and profile IDs out of shared logs.
+
+### F18.6 account journey
+
+Run [`pnpm account:verify`](../README.md#verify-the-account-journey) locally before release. The check uses Docker and a temporary local server. It does not verify Render or a physical phone. Deploy the API and web build together. F18.6 adds no database migration or staging configuration.
+
+1. On desktop and a phone, start with fresh private sessions. Visit `/Preferences/` while signed out and expect `/login`. Use separate test accounts with synthetic addresses.
+2. Sign up, reload during onboarding, save a profile and verify it after refresh. Cancel an address change, reopen the editor and confirm the original value. Save a new budget and check the home page.
+3. Type a draft, refresh the cart and verify the draft survives. Sign out, reload and use Back. Private pages should stay inaccessible. Sign in again and verify the saved preferences and a blank draft.
+4. For the account-switch case, leave setup unfinished in one tab. Sign out in a second tab and sign up as a different shopper. The first tab should reset on refocus. If the stale form submits before the refresh, expect HTTP 409. The new shopper must still have an empty setup form.
+5. Check the deployment logs for Better Auth’s shared rate-limit warning. It appeared on the local loopback server. Verify how the hosting proxy identifies clients before changing trusted proxy settings.

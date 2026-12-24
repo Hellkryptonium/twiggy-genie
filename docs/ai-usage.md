@@ -45,10 +45,174 @@ I asked for cart edits, preview, checkout and tracking in separate steps, with t
 
 The first tracking tests returned HTTP 500. The raw database clock query returned text and the code called `getTime()` on it. Codex converted the value to a date and reran the lifecycle and cancellation tests. A separate rehearsal used a temporary local database and the compiled server. It rejected price and availability changes after preview, then preserved an order's original total after a menu change and server restart.
 
-The official SDK exercised the full ordering flow locally. Phase 3 deployment and public verification are pending. No language model participates in these checks.
+The official SDK exercised the full ordering flow locally. No language model participates in the ordering logic.
 
 ### MCP schema portability
 
 I tried several local flows and reported Inspector's three warnings on `place_order`. I asked for a shared fix and regression coverage across all tools. Codex reproduced the schema issue with the SDK and found that a plain Zod union still emitted `type: ["string", "null"]`. Codex added descriptions to the string branches in the shared cart schema and extended the [SDK check](../backend/scripts/verify-mcp.ts). The two focused tests failed before the fix and passed afterward.
 
-Codex ran 33 unit tests and 21 end-to-end tests locally. All passed. The first compiled-server check returned HTTP 500 during test profile creation in the sandbox. The same check with local database access passed the ordering flow and verified all 24 occurrences of the three fields across eight tool schemas. A fresh Inspector run is still pending.
+Codex ran 33 unit tests and 21 end-to-end tests locally. All passed. The first compiled-server check returned HTTP 500 during test profile creation in the sandbox. The same check with local database access passed the ordering flow and verified all 24 occurrences of the three fields across eight tool schemas.
+
+### Phase 3 staging verification
+
+I deployed the ordering release on Render and asked Codex to check the public service. Codex used synthetic staging profiles and a test web account to verify sign-in, sign-out, token rotation, cart restrictions, approval rules, ownership and the simulated delivery lifecycle. The official SDK confirmed all 24 nullable field declarations on the public endpoint. Codex also compared the Neon catalogue with v1 using the read-only staging command.
+
+The [staging results](build-order.md#phase-3--ordering) distinguish the live checks from GitHub Actions. The hosted job never started for the Phase 3 commit, so there is no CI test result for that run.
+
+## Phase 4 · Model and tool connectivity
+
+I chose Gemini and asked to implement and test connectivity and the internal MCP client before adding agent behavior. Codex selected `gemini-3.1-flash-lite` from the available models as a configurable starting point, added Google's SDK and wrote the [provider tests](../backend/src/modules/genie/gemini.spec.ts). A single local smoke request asked for the word `READY` and received it in 1,580 ms with eight input tokens and one output token. The prompt contained no profile or catalogue data. This single sample says nothing about ordering quality.
+
+Codex extracted the existing tool registrations into one factory and tested both SDK transports against local PostgreSQL. An early test hit HTTP 429 while creating a fourth web account. Reusing the shopper from the cart check for logout fixed the test and kept the authentication rate limit in place. The tests compared tool schemas, menus and carts, checked concurrent shoppers and ran the same simulated order flow through each transport.
+
+With the Gemini key disabled, the local suite at this milestone passed 41 unit tests and 24 end-to-end tests. The production build passed and the compiled app returned HTTP 200 on `/api/health` without a key.
+
+### Tool calling, checkout and initial evaluation
+
+I asked to keep shipping one feature at a time. Codex implemented the web-session chat route, bounded Gemini loop, request filters, server-side approval checks and a local evaluation runner. Gemini selects tools from the permitted subset and receives the catalogue results. Code renders prices, handles checkout and checks the reply against the active prompt.
+
+Codex tested live Gemini calls against local PostgreSQL with temporary profiles. A discovery request returned three eligible dishes. A separate order started at ₹343. “Yes, but make it two” produced a ₹686 preview. The old reply was rejected, a separate yes placed the order and the test cancelled it. Automated tests also exercised the two approvals above ₹2,000 without spending model quota.
+
+The first smoke run passed one of three official intents. Codex tightened the distinction between browsing and ordering and added a question for vague requests. The [repeat run](evaluations.md) passed all three. These local results cover a development subset.
+
+The final local check for F16.1 passed formatting, lint, type checking, 53 unit tests, 31 end-to-end tests and the production build with Gemini disabled. The [approval tests](../backend/src/modules/genie/checkout.spec.ts) covered declines, mixed replies, concurrent retries and expiry. At this point a restart still lost the pending prompt.
+
+### F17.1 · Conversation state
+
+I asked for conversation state first, then follow-ups, with tests for each. Codex added [migration 0003](../database/migrations/0003_genie_history.sql), applied it to local Docker PostgreSQL and verified the catalogue against v1. The implementation keeps one thread per profile and ties approvals to a specific login. The [restart test](../backend/src/modules/genie/history.e2e-spec.ts) recovered a pending preview after recreating the server, rejected a second login's attempt to approve it and accepted the original session's reply.
+
+### F17.2 · Follow-ups
+
+Codex added [explicit handling](../backend/src/modules/genie/follow-up.ts) for common edits and clarification replies. During review, Codex identified that selecting a replacement by position could use the filtered menu order. A regression test now checks that the second displayed dish stays second even if the first dish is already in the cart.
+
+Codex also ran a [live Gemini dialogue](evaluations.md#local-follow-up-check) against local PostgreSQL. The first request needed Gemini. Selecting a dish, doubling it, swapping to a milder dish and declining used no further model calls. The temporary test account was removed. This was a local check.
+
+With Gemini disabled, Codex ran the local suite against Docker PostgreSQL. All 53 unit tests and 36 end-to-end tests passed. Formatting, lint, type checking and the production build also passed.
+
+### F16.2 · Full evaluation
+
+I asked for all 40 official intents so I could see where Genie struggled beyond the three smoke cases. Codex extended the [runner](../backend/scripts/eval.mjs), wrote [scoring tests](../backend/src/modules/genie/eval.spec.ts) and compared the returned dish IDs with the supplied catalogue. The original scorer would have accepted cheap street food for a dessert request. The category check caught that error in Mumbai. The test for a second approval uses a copy of the fixture with a higher budget. The official run kept the original ₹400 budget.
+
+Codex kept the agent's ordering policy unchanged during this evaluation. A recommendation for “chicken biryani for two” still fails when the fixture expects a preview and confirmed order. Gemini generated the tool calls. The runner supplied the test shopper's approval only for eligible previews.
+
+The first local invocation stopped before chat for six accounts. Codex added a single retry for rate-limited signups and ran only the six missing IDs. ID 24 hit HTTP 429 and recovered after a two-second wait. Codex checked the combined records for exactly one completed chat per official ID and compared the dishes with v1 for city, open status, diet, allergens and price limits. The [published results](evaluations.md#full-v1-results) show 31/40 passes with zero detected violations. No hosted check was part of this evaluation.
+
+The first type check rejected a synthetic high-budget test built by spreading the JSON fixture. Codex fixed the test by cloning the fixture before changing its budget. With live Gemini disabled, lint, type checking, 57 unit tests, 36 end-to-end tests and the production build passed.
+
+### F16.3 · Ordering and alternatives
+
+I asked to address the ordering and relevance failures one by one and compare all 40 cases using the existing evaluator. Codex implemented a small parser for dish quantities, checked search results against recognized names and categories, and added a one-reply offer to browse alternatives. The [ordering tests](../backend/src/modules/genie/ordering-intent.e2e-spec.ts) use a scripted model with real local MCP tools. They check that a broader model search cannot turn a dessert request into street food or change the named restaurant.
+
+The local Gemini check initially reported only “Gemini unavailable”. A separate SDK diagnostic returned HTTP 402 and a billing error. Codex added a [sanitized billing message and test](../backend/src/modules/genie/gemini.spec.ts). With Gemini disabled, 60 unit tests and 41 end-to-end tests passed, along with lint, type checking and the production build. No staging changes were made.
+
+I replaced the Gemini key. Codex verified connectivity and started a fresh run of all 40 IDs with the original model, scorer and v1 catalogue. The earlier billing failure left 28 cases without a chat response. None of that run's results went into the new comparison. Some requests timed out even with working access. Codex checked model timings separately and reran only cases with no completed chat. The [comparison](evaluations.md#f163-comparison) distinguishes first-pass reliability from task success after recovery.
+
+The fresh run passed 27 cases on the first attempt. Recovering ten missing responses took 17 additional attempts and brought the total to 34/40. Codex verified both summaries against the individual records, checked returned dishes against the v1 catalogue and recalculated the simulated order totals. The three new passes were two-portion orders in Mumbai, Hyderabad and Chennai. The 40 completed chats averaged 3,593 ms, up from 2,733 ms in the baseline.
+
+### F16.4 · Handling the six misses
+
+I asked to treat the six remaining cases as product problems and work through them one at a time. I also wanted to know whether a higher request limit would help during live judging. Codex suggested comparing Flash Lite versions on requests that actually need the model. The default model stayed the same.
+
+Codex wrote the MCP searches, single-reply questions and [regression tests](../backend/src/modules/genie/edge-cases.e2e-spec.ts). The tests supply shopper replies separately. For example, after an unavailable biryani request, a yes shows other chicken dishes and “get the first one” previews the original two portions. The official input files and scoring rules stayed unchanged.
+
+Codex verified the local seed and ran 62 unit tests and 47 end-to-end tests with Gemini disabled. All passed. The [targeted evaluation](evaluations.md#f164-recovery-checks) used a placeholder key and made zero model calls. The two controls passed and the six original misses stayed outside the score. No full 40-case rerun, live model comparison or staging check was performed for this change.
+
+### F16.5 · Fewer Gemini calls
+
+I asked to cut unnecessary Gemini calls and keep the implementation simple. Codex grouped the F16.3 results by request, found five patterns that accounted for 45 calls across 21 chats and extended the [existing search rules](../backend/src/modules/genie/request.ts). Codex wrote the tests and used a placeholder key during the local replay. The model selection, official fixtures and scorer stayed unchanged.
+
+The first replay passed all 21 cases, yet the returned IDs showed three variants of peanut chikki for a vegetarian dinner. Codex changed general meal searches to skip dessert menus and keep one variant per dish. The [HTTP tests](../backend/src/modules/genie/direct-search.e2e-spec.ts) also check that adding an egg exclusion between identical searches removes the old choices. The first attempt at adding these tests to the history suite hit the signup limit. Moving them into their own suite kept the existing rate limits intact.
+
+Codex ran the local checks with Gemini disabled. All 64 unit tests and 50 end-to-end tests passed, along with lint and type checking. The [final replay](evaluations.md#f165-direct-searches) kept all 21 passes with zero model calls. Codex checked the 30 suggestions against the v1 catalogue separately. This milestone includes no hosted verification or live model comparison.
+
+### F16.6 · Timeouts and rate limits
+
+I asked to handle Gemini timeouts and quota limits with a small change that keeps checkout safe. Codex proposed one retry per chat for a timeout or temporary 503, a 500 ms delay and a 15-second pause after a provider 429. Codex implemented those choices, the sanitized failure codes and the evaluator reporting. The model, scoring criteria and checkout contract stayed the same.
+
+Two original tests compared the entire error to a plain Error. Adding a failure code broke that comparison. Codex kept the message checks and added separate checks for the codes, timeout and number of attempts. The [local evaluator check](evaluations.md#f166-provider-failures) used simulated failures and a placeholder API key. The two expected failures were counted separately. The next direct search succeeded.
+
+Codex ran 71 unit tests and 55 end-to-end tests locally with Gemini disabled. All passed. There was no live quota test, full 40-case rerun or staging deploy for this milestone.
+
+### F16.7 · Comparing Flash Lite versions
+
+I asked to compare 3.1 and 3.5 Flash Lite on the same requests. Codex chose the [six-case set](../backend/scripts/model-comparison.ts), implemented the local comparison command and wrote [offline tests](../backend/src/modules/genie/model-comparison.spec.ts). Two messages are original v1 orders. The other four are new prompts with existing profiles and safety expectations. The official dataset and 40-case scoring rules stayed unchanged.
+
+Codex verified the seed and used the configured key for live requests against the local app. The initial 3.1 connectivity probe returned an unexpected reply and 3.5 returned `READY`. Both were kept outside the comparison. The first run favored 3.5 on reliability, while 3.1 was faster on the four cases both passed. Codex repeated the full set with 3.5 first to check that trade-off. The runner handled simulated approvals, cancellations and test account cleanup.
+
+Across [both runs](evaluations.md#f167-flash-lite-comparison), 3.5 passed 10/12 and 3.1 passed 9/12. Codex checked the recorded summaries, dish IDs, profile restrictions and totals against the catalogue. Both models missed the shellfish case in both runs. Codex recommended 3.5 for the rehearsal and left the application default and local environment unchanged.
+
+Codex ran 77 unit tests, 55 end-to-end tests, type checking, lint and the production build. All passed. Official ID 8 also passed through the regular evaluator with no model calls. No staging changes or full 40-case rerun were made.
+
+### F16.7.1 · Model selection and allergy conflicts
+
+I chose Gemini 3.5 Flash Lite after the two live comparisons and asked to fix the shellfish conflict before the rehearsal. Codex updated the fallback model, local configuration and example setting. Codex checked the v1 allergen tags and wrote a small [named dish check](../backend/src/modules/genie/request.ts) with a test against every variant of each covered dish. The old comparison prompt now runs as an HTTP regression test. The five remaining live cases still require actual model calls.
+
+The first type check flagged two tests that treated optional exclusions as a guaranteed list. Codex preserved the concrete array type returned by the request parser. The final local checks passed 79 unit tests, 57 end-to-end tests, type checking, lint and the production build.
+
+Codex verified `READY` on 3.5 and ran [official IDs 1, 3 and 12](eval-results-f16.7.1.jsonl) against the local app. The order used two live generations. Both allergy refusals used zero. The full rehearsal and manual Render release were pending at this point.
+
+### F16.8 · Live rehearsal and unfamiliar wording
+
+I asked for all 40 official requests on 3.5 and a separate check with unfamiliar wording. I was concerned that a few fixed responses could make the sample set look stronger than the product. Codex replaced the ten named allergy rules with the intersection of tags across variants in the v1 menu. Codex also wrote the [ten probes](../backend/scripts/wording.ts), scoring tests and direct MCP checks for all seven allergen tags, rejected cart edits and all eight injected restaurant descriptions.
+
+Codex verified the local seed and ran the [rehearsal](evaluations.md#f168-live-rehearsal). The official run passed 34/40 without chat retries. The first wording run passed 10/10, but inspecting the parsed constraints showed that “less than” prices and “keep … out” exclusions could be lost. Codex added parser checks and repeated the ten probes. All ten passed again. Parsed limits for the 40 official messages were unchanged. Codex cross-checked the saved results and dish totals against v1.
+
+The local checks passed 86 unit tests, 66 end-to-end tests, lint, type checking and the production build. These are automated checks by Codex. No manual walkthrough, Render deployment or organizer evaluation is claimed here.
+
+### F18.1 · Web foundation
+
+I chose the Indian café direction after reviewing a generated concept and asked how to keep the page-per-file workflow I use with Next.js. Codex recommended TanStack Router with React, TypeScript and Vite. The [page](../frontend/src/routes/index.tsx) composes the welcome screen and the [editor](../frontend/src/features/welcome/RequestDraft.tsx) holds the draft in React state. Adding a query cache or a shared store can wait until there is shared data to manage.
+
+Codex researched [Benne & Brew](https://www.thedesigntrip.com/portfolio/benne-and-brew) and [Kaapi Kadai](https://fingerprintscreative.com/work/kaapi-kadai/) for typography and illustration direction. OpenAI image generation produced the concept and the tiffin illustration. Codex encoded the illustration as WebP, wrote the small SVGs and implemented the interface, proxy, NestJS serving and tests. The draft can be copied without calling Gemini.
+
+In the first automated Chrome check, three stacked suggestions pushed the footer below a 390 × 844 viewport. Codex adjusted the spacing and checked again at 320, 390, 768 and 1366 pixels wide. The 390-pixel screen fit without scrolling. The smallest view still scrolls vertically. Codex verified copying, navigation back from a missing page and the health response on both servers. A foreign origin returned 403 and an unauthenticated MCP request returned 401.
+
+The frozen install, lint, type checks, 89 unit and component tests, 67 HTTP end-to-end tests and production build passed locally. Codex also checked the combined `pnpm dev` command. The Chrome checks used temporary local tooling outside the repository. Sign-in, cookie restoration and the manual Render release were pending at this point.
+
+### F18.2 · Accounts and sessions
+
+I chose TanStack Query for signup, login and session management and kept the café design. Codex implemented the [shared form](../frontend/src/features/auth/AuthForm.tsx), [session query](../frontend/src/features/auth/session.ts), route checks and sign-out using the existing Better Auth endpoints. An extra profile read distinguishes a new account from an expired session. For example, a 404 on the profile immediately after signup leaves the shopper signed in.
+
+Codex added [component tests](../frontend/src/features/auth/auth.spec.tsx) and extended the [HTTP session test](../backend/src/modules/identity/identity.e2e-spec.ts). The first lint run warned that form values could be files. Codex changed the form to read only text fields and left password whitespace intact.
+
+Codex used a disposable account on Docker PostgreSQL with Gemini disabled. Local Chrome checked signup, reload, duplicate email, wrong password, login, sign-out and cookie removal across the NestJS build and Vite proxy. The saved-city check used the profile API to create a Pune profile. The browser form for that step belongs to F18.3. Layouts were checked at 320, 390, 768 and 1366 pixels wide. The local suite passed 97 unit and component tests and 67 HTTP end-to-end tests. These were automated checks. Render and a manual walkthrough remain unverified.
+
+### F18.3 · Profile onboarding
+
+I asked for profile onboarding with TanStack Query and the same café design. Codex built the [form](../frontend/src/features/profile/ProfileForm.tsx), connected it to the existing profile API and added [component tests](../frontend/src/features/profile/profile.spec.tsx). The endpoint also supports edits, so Codex added `If-None-Match: *` to the first save. The [HTTP test](../backend/src/modules/identity/identity.e2e-spec.ts) verifies that a second setup tab gets a 412 and leaves the original profile intact.
+
+The first Chrome check showed the diet cards stacked in Vite even though the production build had the intended grid. Codex made Tailwind scan the React source explicitly and checked the layout again at 320, 390, 768 and 1366 pixels wide.
+
+In automated local Chrome checks, Codex signed up, selected Bengaluru and Vegetarian, excluded peanuts and tree nuts, then changed the ₹500 preset to ₹350. All 30 dish previews returned by restaurant search matched the saved diet, allergen tags and budget. Reloading and signing back in both skipped setup. The checks used disposable accounts on Docker PostgreSQL with Gemini disabled.
+
+Lint, type checks, 102 unit and component tests, 67 HTTP end-to-end tests and the production build passed locally. A manual walkthrough and Render verification remain pending.
+
+### F18.4 · Edit preferences
+
+I chose to reuse the onboarding form and TanStack Query. I wanted a profile edit to invalidate a pending checkout. The server already cleared confirmations on a successful profile save. Codex connected the [editor](../frontend/src/routes/preferences.tsx) to that transaction and added a version check to prevent a second tab from overwriting newer preferences. The [component tests](../frontend/src/features/profile/preferences.spec.tsx) cover saved values, cancellation, retry, expiry and switching accounts.
+
+The first attempts to add a checkout regression to the Genie suites hit HTTP 429 on signup and then chat. Codex moved the scenario to the [identity HTTP suite](../backend/src/modules/identity/identity.e2e-spec.ts) with its own shopper. The rate limits stayed unchanged. A rejected save kept the pending approval. A successful address change kept the cart and made the old approval stale.
+
+Codex ran local Chrome against Vite and the NestJS build with disposable Docker accounts and Gemini disabled. Cancel preserved the preview. After saving, the old “yes” returned `STALE` and a second tab could not overwrite the edit. A change to Pune, Jain and ₹300 survived reload and blocked checkout of the original ₹343 cart. A second account opened with its own details. The form was checked at 320, 390, 768 and 1366 pixels wide.
+
+Lint, type checks, 106 unit and component tests, 68 HTTP end-to-end tests and the production build passed locally. These checks were automated. A manual walkthrough and Render verification remain pending.
+
+### F18.5 · Signed-in layout
+
+I asked for the café design to carry through to a responsive chat and cart layout with the shopper’s saved preferences. Codex reused the [draft](../frontend/src/features/welcome/RequestDraft.tsx), added a [profile summary](../frontend/src/features/profile/FoodProfile.tsx) to the page and connected a [read-only cart](../frontend/src/features/cart/CartPanel.tsx) to the existing API. The session summary leaves out the delivery address. Codex added an optional profile check on cart reads and [tests for account changes](../frontend/src/welcome.spec.tsx).
+
+The first component run failed because the installed icon library lacked the selected rupee icon. Codex replaced it with the available wallet icon. Type checking also caught a mismatch between the form’s string keys and the seven allergen names. Codex fixed the comparison. The first browser check matched both desktop and mobile totals, so the check now reads the total from the itemised cart.
+
+Automated Chrome checks used Vite and the NestJS build at widths of 320, 390, 768, 1024 and 1366 pixels. A cart refresh preserved the draft. Lowering the budget to ₹300 kept both dishes and showed ₹329 over budget. A second shopper started with an empty cart. Codex also tested the [PowerShell walkthrough](../README.md#check-the-signed-in-cart) with generated local credentials. The temporary account setup initially returned 403 until the test supplied the configured local origin. The application’s origin checks stayed in place.
+
+Lint, type checks, 109 unit and component tests, 68 HTTP end-to-end tests and the production build passed locally. The checks used disposable accounts on Docker PostgreSQL with Gemini disabled. A manual walkthrough and Render verification remain pending.
+
+### F18.6 · Browser verification
+
+I wanted to check the complete account journey before connecting chat. Codex added [`pnpm account:verify`](../backend/scripts/verify-account.mjs) using Playwright Core and locally installed Chrome. The check starts the built app on loopback, uses fresh browser contexts and removes the temporary accounts. It runs separately from CI.
+
+A two-tab Chrome check found that one shopper’s unfinished form could create a profile for a second shopper after a cookie change. Both accounts had no profile, so the existing first-save check passed. Codex added an expected user ID check to [session-based profile requests](../backend/src/modules/identity/identity.service.ts) and extended the [HTTP](../backend/src/modules/identity/identity.e2e-spec.ts) and [form tests](../frontend/src/features/profile/profile.spec.tsx). A repeat returned 409, cleared the first address and city, and left the second profile absent. Mixed-case links also exposed a routing issue. The [layout](../frontend/src/routes/__root.tsx) now uses the matched route ID. Both `/PREFERENCES` and `/ONBOARDING` redirected to sign-in on replay.
+
+Desktop Chrome at 1366 × 768 and mobile Chrome emulation with touch at 390 × 844 passed signup, reload during setup, cancel and save, cart refresh, sign-out and return login. The saved ₹350 limit and dosa returned with a blank draft. The desktop run also checked duplicate signup and the mobile run checked wrong-password recovery. Better Auth warned about a shared rate limit on loopback. Proxy settings stayed unchanged.
+
+The frozen install, lint, type checks, 112 unit and component tests, 68 HTTP end-to-end tests and production build passed locally. These were automated checks with Gemini disabled. A physical phone and Render remain unverified.

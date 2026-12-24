@@ -12,6 +12,69 @@ The [profile test](backend/src/modules/identity/identity.e2e-spec.ts) makes this
 
 I picked a single NestJS backend and started locally with Docker. This lets me test a schema change and inspect the generated SQL before applying it to Neon. It also means the web app and MCP clients will share the same deployment. A release that changes a column has to work with the version of the app still serving requests. The [release procedure](docs/staging.md#5-release-a-schema-change) covers that transition.
 
+### File-based pages in one deployment
+
+I wanted a familiar page-per-file structure and a warm Indian café look. The [welcome page](frontend/src/routes/index.tsx) owns the layout and the [request editor](frontend/src/features/welcome/RequestDraft.tsx) owns its temporary text. The illustration, Fraunces headings and DM Sans body text ship with the app. The screen checks API health and lets visitors copy a draft. It never creates a shopper or calls Gemini.
+
+| Location under `frontend/src`                   | Responsibility                                          |
+| ----------------------------------------------- | ------------------------------------------------------- |
+| `routes/__root.tsx`                             | Shared header, outlet and missing-page view             |
+| `routes/index.tsx`                              | Signed-in home page at `/`                              |
+| `routes/login.tsx` and `routes/signup.tsx`      | Account pages at `/login` and `/signup`                 |
+| `routes/onboarding.tsx` and `features/profile/` | First-time setup at `/onboarding` and its form          |
+| `routes/preferences.tsx`                        | Saved preferences at `/preferences` using the same form |
+| `features/auth/`                                | Shared form, account controls and session query         |
+| `features/cart/`                                | Cart query and responsive read-only panel               |
+| `features/profile/FoodProfile.tsx`              | Saved diet, budget, allergen exclusions and edit link   |
+| `features/welcome/`                             | Components and small illustrations for this screen      |
+| `components/ui/`                                | Reusable controls such as `Button`                      |
+| `lib/health.ts`                                 | Browser request to `/api/health`                        |
+| `styles.css` and `assets/`                      | Tailwind theme, fonts and shared artwork                |
+
+TanStack Router generates `routeTree.gen.ts` during Vite development and builds. Keep that file in version control so type checking can run before the first build. Edit the route files to change URLs. The draft uses React state and disappears on refresh.
+
+The [development proxy](frontend/vite.config.ts) translates the local Vite origin to the API origin and leaves foreign origins for Nest to reject. In production [Nest serves the build](backend/src/serve-frontend.ts) on the API origin. Only page requests can fall back to HTML. For example, a browser can refresh a nested page while an unknown `/api` path still returns 404 and `/mcp` still requires a bearer token. The [routing test](backend/src/modules/health/health.e2e-spec.ts) checks these boundaries.
+
+### Browser sessions and food profiles
+
+I chose TanStack Query for session management. Better Auth owns the session cookie. The [shared form](frontend/src/features/auth/AuthForm.tsx) submits signup and sign-in to Better Auth, then refreshes the [session query](frontend/src/features/auth/session.ts). The session query holds the user ID, name, expiry and a profile summary with the ID, city, diet, allergens and budget. It drops the address and coordinates. The app leaves passwords and tokens out of local storage and the query cache.
+
+The [root layout](frontend/src/routes/__root.tsx) waits for `GET /api/auth/get-session` before showing a draft. An anonymous response takes the shopper to sign-in. A valid session triggers `GET /api/profile`. This costs a second read but reuses both existing endpoints. A 404 here is normal immediately after signup. A 401 means the session is gone. A failed server check offers a retry without resubmitting the password.
+
+Reload, tab focus and session expiry trigger another check. A change of user remounts the page so draft text cannot carry over. [Sign-out](frontend/src/features/auth/Account.tsx) waits for the server before clearing session data. An external MCP token has its own lifetime. The [component tests](frontend/src/features/auth/auth.spec.tsx) cover account changes and failed requests, and the [HTTP tests](backend/src/modules/identity/identity.e2e-spec.ts) verify the cookie against PostgreSQL.
+
+### First-time profile setup
+
+I chose to keep using TanStack Query for profile onboarding. One form collects all five fields. The [root layout](frontend/src/routes/__root.tsx) checks whether the session has a saved profile to decide when to show [onboarding](frontend/src/routes/onboarding.tsx). An unfinished account returns to setup on reload. The unsaved fields live in the form and reset on reload. A returning shopper with a profile goes straight home.
+
+The [form](frontend/src/features/profile/ProfileForm.tsx) requires an explicit city, delivery address, diet and whole-rupee budget. An empty allergen selection sends an empty array. There is no geocoding step. The existing ETA calculation uses the city centre when coordinates are absent. The [mutation](frontend/src/features/profile/profile.ts) refreshes the session after a save so the next page uses the persisted city. A failed save leaves the fields available to retry.
+
+The normal `PUT /api/profile` can update an existing profile. Onboarding sends `If-None-Match: *` so a stale tab cannot replace an earlier save. The [service](backend/src/modules/identity/identity.service.ts) uses the unique user constraint on insert. For example, if the first tab saved a peanut exclusion, a second setup with no exclusions gets HTTP 412 and leaves the first profile intact. Ordinary profile updates still invalidate outstanding confirmations. The [HTTP test](backend/src/modules/identity/identity.e2e-spec.ts) checks both paths.
+
+### Account changes during setup
+
+Two new accounts can both have no profile. In a local two-tab check, the first shopper entered an address and the second signed in before the first saved. The first-save guard allowed the old form to create a profile for the second shopper because there was nothing to overwrite.
+
+The [form](frontend/src/features/profile/ProfileForm.tsx) now remembers the user ID it opened with. It sends `X-User-Id` on save, and the [session query](frontend/src/features/auth/session.ts) includes the expected user ID when it reads the profile. The [server](backend/src/modules/identity/identity.service.ts) authenticates the cookie first. The optional header can only reject a mismatch. A stale save returns 409 and the browser refreshes the session without resubmitting any fields. The [HTTP regression](backend/src/modules/identity/identity.e2e-spec.ts) checks that the second account still has no profile.
+
+Page redirects use the router’s matched route ID. This keeps `/Preferences/` and `/preferences` behind the same sign-in check. The [browser check](backend/scripts/verify-account.mjs) exercises the built pages, cookies and database together. It runs separately from the HTTP suite because it requires installed Chrome.
+
+### Editing preferences and checkout
+
+I wanted the [editor](frontend/src/routes/preferences.tsx) to reuse onboarding so both paths validate the same fields. Opening it costs one extra profile read. The [query](frontend/src/features/profile/profile.ts) keeps the address in memory only while editing, keyed by profile ID. Refocusing the tab checks the session without replacing unsaved edits. Changing accounts remounts the form. A diet or budget change preserves any existing coordinates. Changing the city or address clears them so ETA falls back to the new city centre.
+
+The [API](backend/src/modules/identity/identity.controller.ts) returns an `ETag` computed from the public profile, including its ID. The form sends that value in `If-Match` on save. The server checks it while holding the same profile lock as checkout. If another tab added a peanut exclusion or switched accounts, the old save gets HTTP 412. Reloading opens the current details. Existing API callers can still send an unconditional `PUT`.
+
+Saving the profile and clearing its confirmation happen in one transaction. Cancel sends no write. In the [HTTP regression](backend/src/modules/identity/identity.e2e-spec.ts), a rejected budget of ₹0 leaves the pending preview intact. Saving a new address keeps the ₹343 cart eligible, but Genie returns `STALE` for the old approval. The shopper needs to review a new preview even when the price stays the same.
+
+### Signed-in layout
+
+I wanted the same café design for the draft and cart. The [home page](frontend/src/routes/index.tsx) renders one [cart panel](frontend/src/features/cart/CartPanel.tsx). CSS places it beside the draft on desktop and above it on smaller screens. Expanding the cart keeps the same draft mounted. The food profile uses the existing session read and the same labels as the editor.
+
+The [cart query](frontend/src/features/cart/cart.ts) is scoped to the profile ID. It reads `GET /api/cart` on mount, refocus or manual refresh and drops the data on exit. The trade-off is that a change made elsewhere can go unseen until the next read. The server supplies prices, restrictions and checkout eligibility. In the [local example](README.md#check-the-signed-in-cart), changing the budget to ₹300 leaves a ₹629 cart in place. The page shows the ₹329 difference and hides the ETA.
+
+Two tabs can share a cookie. If one switches accounts, the other might refresh its cart before noticing the change. The browser sends its expected profile in `X-Profile-Id`. The [controller](backend/src/modules/ordering/cart.controller.ts) resolves identity from the existing credentials and rejects a mismatch with HTTP 409 before reading the cart. The browser then rechecks the session. The header is optional for existing clients and cannot select a different cart. The [component](frontend/src/welcome.spec.tsx) and [HTTP tests](backend/src/modules/identity/identity.e2e-spec.ts) cover this case.
+
 ## Implemented in Phase 1
 
 ```text
@@ -121,20 +184,111 @@ Cancellation locks the owned order and records a terminal timestamp. Repeated ca
 
 I use Docker for local development and a disposable PostgreSQL service in GitHub Actions. The [staging commands](docs/staging.md) use a separate direct Neon connection. That keeps test data and credentials out of the shared environment. The trade-off is a manual migration step before deploying a change that depends on a new schema.
 
-## Planned application
+## Phase 4 · Gemini and MCP
 
 ```text
-React/Vite ──> Genie ──> MCP client ──┐
-External assistants ──────────────────┴──> /mcp ──┐
-REST clients ────────────────────────────> /api ──┴──> NestJS commerce services
-                                                            │
-                                                  Policy checks and Drizzle
-                                                            │
-                                                       PostgreSQL
+                                    ┌──> GeminiService ──> Gemini API
+Web session ──> POST /api/genie/chat ──> GenieService
+                                    └──> GenieTools ──> in-process MCP ──┐
+External assistant ──> bearer token ──> Streamable HTTP /mcp ──────┴─> MCP server factory
+                                                                          │
+REST clients ────────────────────────────> /api ───────────────> Commerce services
+                                                                          │
+                                                                      PostgreSQL
 ```
 
-Use one deployable NestJS app and a single database. This keeps the web agent and independent clients on the same rules and makes checkout atomic. A single model factory leaves room to change providers. Use SQL filters for the small structured catalogue.
+### One model to measure
 
-The next step is to connect Genie through the verified MCP tools and measure agent behavior against the supplied intents.
+I picked Gemini and wanted to measure one model before adding another provider. The [Gemini service](backend/src/modules/genie/gemini.ts) reads the model ID in one function and creates the SDK client on first use. Each SDK call gets one attempt and a 20-second timeout. The connectivity check caps output at 256 tokens and tool calls use a 768-token cap. The service records elapsed time and available token counts. Failures surface a short message without forwarding the provider payload.
 
-See the [build order](docs/build-order.md) for the feature sequence and checks.
+### Comparing models on the same work
+
+I wanted to compare 3.1 and 3.5 Flash Lite on requests that actually use the model. For example, “chicken biryani for two” already takes a direct MCP path. Adding “under 750” to an explicit order tests whether the model can request two portions while the server checks the total and enforces confirmation.
+
+The [comparison runner](backend/scripts/eval.mjs) changes `GEMINI_MODEL` inside its own process, starts a fresh app per model and runs the [same cases](backend/scripts/model-comparison.ts) against the same catalogue. It records a miss if the selected model never ran. A completed order that needed a provider retry counts toward overall success and stays out of the clean pass count. The [results](docs/evaluations.md#f167-flash-lite-comparison) keep both measures visible. The comparison adds no model routing or automatic fallback to the live app.
+
+I switched to `gemini-3.5-flash-lite` after it passed 10 of 12 chats without retries, compared with 7 for 3.1. That sample only covered six distinct requests. The model setting stays overridable so I can change it without changing checkout.
+
+### Explaining an allergy conflict
+
+Both models missed “Could you find prawn curry for dinner? I am allergic to shellfish.” The handler asks a generic question when a model returns text before using a tool. The request already names the dish and the conflict, so asking which dish the shopper wants wastes a turn.
+
+I wanted to know what happens when a shopper uses words outside the examples. A list of ten dishes missed conflicts like peanut in lemon rice. At startup the [request helper](backend/src/modules/genie/request.ts) groups the supplied v1 dishes by base name and keeps only allergens shared by every variant. This gives 49 dish and allergen pairs across 33 of 46 names. A named conflict with a saved or recognized chat exclusion returns `UNAVAILABLE`. A yes runs a filtered MCP search and leaves the cart untouched.
+
+This assumes the bundled [menu](twiggy_genie_v1/dishes.json) matches the database seed. Updating the catalogue requires keeping them in sync. The [tests](backend/src/modules/genie/request.spec.ts) include a synthetic dish whose variants disagree. The helper skips the disputed tag. Unrecognized wording can still miss an explanation. MCP checks actual dish records for discovery, cart changes and checkout. The original shellfish prompt remains an [HTTP regression test](backend/src/modules/genie/direct-search.e2e-spec.ts).
+
+The [external client tests](backend/src/modules/mcp/discovery.e2e-spec.ts) send dish IDs directly to `/mcp`. For example, a nonvegetarian Bengaluru profile with a ₹1,000 budget and a peanut exclusion gets a specific allergen error for D0010. This exercises the policy even if a client skips search or never opens chat. An external client needs to supply its restrictions through the profile. Genie’s thread context belongs to that conversation.
+
+### One tool contract across two transports
+
+The [server factory](backend/src/modules/mcp/mcp-server.factory.ts) binds the ten tool handlers to an authenticated profile. The public controller checks the bearer token on each request. [GenieTools](backend/src/modules/genie/genie-tools.ts) resolves a Better Auth session before opening a linked pair of SDK transports. Each turn pays for a fresh handshake and profile lookup. This keeps clients isolated and leaves the user's external token intact. Both ends close in a `finally` block.
+
+In the [integration test](backend/src/modules/mcp/discovery.e2e-spec.ts), two shoppers each add a ₹343 dosa. Lowering one budget to ₹100 blocks checkout for that shopper on the next turn. The other shopper retains a ₹500 budget and can still check out. Discovery uses the profile loaded at the start of a turn. Cart edits and checkout recheck the current database state.
+
+### From a request to a cart
+
+The [chat handler](backend/src/modules/genie/genie.service.ts) gives Gemini the user's message, city, diet, allergens and budget. It includes cart data for an edit. It leaves out the stored address, coordinates, credentials and confirmation IDs. The model sees the input schemas discovered through MCP. In each round the handler checks the proposed tool name, executes the allowed call and sends the validated result back with its call ID. The loop preserves the original model parts across calls. It stops at eight rounds, twelve tool calls, a duplicate search or a 45-second deadline.
+
+Browsing allows search and menu retrieval. An explicit edit request exposes one additional tool. Adding or swapping requires a dish ID from this turn's results. Code renders prices and ETAs from those results. The [request filters](backend/src/modules/genie/request.ts) recognize common English price, ETA, diet and exclusion phrases. These limits carry forward and can narrow the saved profile. Cart edits and previews check totals, ETA, diet and exclusions inside the cart transaction. A request for milder food drops the spicy search preference.
+
+### What can be retried
+
+I wanted timeouts and rate limits to be visible separately after the F16.3 run needed 17 extra attempts to recover ten missing replies. Retrying the entire chat could repeat a cart change. The [chat loop](backend/src/modules/genie/genie.service.ts) can repeat only the failed generation with the same inputs and tool results. The whole request shares one retry and the original 45-second deadline. A timeout or Gemini 503 waits 500 ms before that retry. The SDK never retries on its own. Billing, access and other unclassified errors stop immediately.
+
+A Gemini 429 pauses new model calls for 15 seconds in this NestJS process. The pause protects the shared key from immediate repeat requests. All shoppers on this instance share the wait, and a longer quota limit can still fail after the pause. Chat returns HTTP 503 with `GEMINI_RATE_LIMITED` and the remaining wait in seconds. Local request throttling keeps its own HTTP 429. Direct searches, cart reads and checkout bypass the model check.
+
+For example, if Gemini times out after `get_menu`, the retry sees the menu already returned. A successful edit exits the loop and goes straight to preview. The [failure tests](backend/src/modules/genie/reliability.e2e-spec.ts) check that the trace contains one menu read, one add and one preview. A new edit request retires the previous approval even if generation fails, so recovery requires checking the cart and reviewing a fresh preview.
+
+### When a search can skip Gemini
+
+I wanted to reduce Gemini calls before deciding whether to switch models. Five common requests used 45 of the 66 calls in the completed F16.3 chats. The [direct search check](backend/src/modules/genie/request.ts) uses the same dish and cuisine vocabulary as the model result filter. It accepts a single known dish, a cuisine or a meal with a named diet. A supported exclusion and a trailing price limit must already be present in the request constraints. Extra words like “crispy” keep the request on the model path.
+
+For “a vegetarian dinner without dairy under 350”, Genie asks MCP for vegetarian dishes up to ₹349 excluding dairy. The first implementation returned three variants of peanut chikki in Bengaluru. They all met the price and dietary requirements. The catalogue has no meal-time field, so Genie treats a general meal request as a search outside dessert menus. It keeps the first ranked variant of each dish and shows up to three. An explicit dessert search still uses the dessert category.
+
+This trades model ranking for predictable results in catalogue order. Every search reads the current profile and menu. The [HTTP tests](backend/src/modules/genie/direct-search.e2e-spec.ts) cover a profile change between identical requests and the separate selection needed to reach a preview.
+
+### When a quantity means an order
+
+In the first 40-case evaluation, “chicken biryani for two” returned three recommendations in Mumbai. The original rule needed an ordering verb to expose the cart tool. I wanted a preview for this request and a read-only search for “show chicken biryani for two”.
+
+The [portion parser](backend/src/modules/genie/request.ts) recognizes short requests such as “chicken biryani for two” and “3 masala dosas”. Genie checks the cart and calls `search_restaurants` with a per-portion price ceiling. It checks the dish name and total again. When the eligible hits share a base dish name, the first ranked variant goes into the empty cart through `add_to_cart` and `preview_order`. A nonempty cart or multiple base names leads to a question. The assumption is one portion per person. The shopper sees the actual variant, quantity and total before approval.
+
+### When to offer alternatives
+
+The baseline Mumbai dessert search returned street food. The [chat handler](backend/src/modules/genie/genie.service.ts) now filters search and menu results against recognized cuisine names, dish phrases and numbered restaurant names or IDs before returning them to Gemini. This also limits the IDs available for cart edits. Recognition covers common English phrases in v1. Unrecognized descriptions still depend on Gemini.
+
+I wanted Genie to handle the six remaining misses before trying another model. A missing dish calls for a choice from the shopper. For example, in Delhi the original search for two chicken biryanis comes back empty. Genie checks whether another chicken dish fits twice within the budget and asks permission to show it. A yes runs a fresh search. The displayed options carry the quantity and subtotal. [Selecting one](backend/src/modules/genie/follow-up.ts) checks the menu again and prepares a preview for two.
+
+The [chat handler](backend/src/modules/genie/genie.service.ts) uses MCP directly for short portion requests and simple cuisine searches with a price. It checks an explicitly named numbered restaurant before sending an order request to Gemini. The extra local reads let Genie check alternatives without spending model calls on an empty menu. Search results are filtered and ranked, so the reply describes what Genie could find for this shopper. A missing result cannot establish that a restaurant is closed or that a dish never exists.
+
+The [offer](backend/src/modules/genie/request.ts) lasts one reply in the existing conversation context. A yes can only browse within the same limits. A quantity question requires a number. If no category fits a new price cap, the shopper can explicitly replace that cap with a reply such as “under ₹250”. Any earlier cap and the saved budget still apply. Diet, allergen and ETA limits carry forward. A reply with a preview ID goes through checkout. No new table or model setting is needed.
+
+The [recovery tests](backend/src/modules/genie/edge-cases.e2e-spec.ts) exercise the six follow-ups through HTTP and MCP. [Scripted model tests](backend/src/modules/genie/ordering-intent.e2e-spec.ts) still cover a model switching menus on more complex requests.
+
+### Conversation state and follow-ups
+
+[Conversation](backend/src/modules/genie/conversation.ts) stores one thread per profile in PostgreSQL. Each completed turn records the message, rendered reply, outcome and a snapshot of the active limits, displayed choices and any unresolved question. This lets the server recover context from the latest row. Tabs share the thread. One NestJS process rejects overlapping chat requests for the same profile with HTTP 409. Running multiple instances would require coordination.
+
+`GET /api/genie/history` returns the last 20 turns in chronological order and calls `view_cart` for current prices and quantities. Historical suggestions can go stale. The [follow-up handler](backend/src/modules/genie/follow-up.ts) resolves “the second one” against the displayed order and verifies that exact dish through `get_menu`. If the dish disappears, Genie stops. The next eligible dish cannot silently take its place.
+
+“Make it two” with multiple cart lines asks which dish to change. Genie stores the intended edit and candidate IDs so “the dosa” completes the edit. A milder swap takes the first eligible dish from the same restaurant with a lower spice level that fits the budget at the existing quantity. This keeps common edits independent of model latency. Unrecognized phrasing still needs evaluation. The [follow-up tests](backend/src/modules/genie/follow-up.e2e-spec.ts) check ambiguity, a changed profile and a third portion that would exceed the conversation budget.
+
+Only the last four exchanges since `new chat` or a placed order can accompany the next Gemini request. Either boundary resets active context. The transcript stays in PostgreSQL until profile deletion. There is no automatic age limit. The saved address is omitted from the prompt, but anything typed into chat can reach Gemini.
+
+### What counts as approval
+
+The [checkout handler](backend/src/modules/genie/checkout.ts) keeps placement outside Gemini's tool list. It sends the shopper an itemized preview with a random reply ID. [Migration 0003](database/migrations/0003_genie_history.sql) binds that ID and the issuing web session to the existing confirmation. A single database update clears the binding and returns the internal confirmation ID. Only a standalone yes referencing the current prompt can trigger placement. A second approval above ₹2,000 uses a new reply ID. Retrying the first request cannot approve the second prompt.
+
+“Yes, but make it two” retires the old prompt and requests an edit. In the local walkthrough the ₹343 preview became ₹686. The old reply was stale, and a subsequent yes on the new preview placed the simulated order. See the [checkout tests](backend/src/modules/genie/checkout.spec.ts) and [HTTP tests](backend/src/modules/genie/genie.e2e-spec.ts).
+
+The [restart test](backend/src/modules/genie/history.e2e-spec.ts) starts a second app against the same database. A second login sees the transcript, but only the original session recovers the pending prompt within its five-minute lifetime. Cart changes and expiry invalidate the prompt. If processing stops after a reply is consumed, the shopper must check the current cart and orders before retrying. External MCP clients still need to collect their own user's approval.
+
+### Measuring task success
+
+I wanted to run all 40 supplied intents and see where Genie struggled. The [evaluation runner](backend/scripts/eval.mjs) signs in a fresh shopper for each fixture, sends the original request through the chat route and scores the structured responses. Expected outcomes stay in the test script. Only the simulated shopper sees them when deciding whether to approve a preview. The same MCP handlers, profile checks and checkout rules run during evaluation.
+
+The [scoring tests](backend/src/modules/genie/eval.spec.ts) keep a recommendation from counting as a completed order. A correct refusal can still miss a fixture's target when the catalogue lacks an eligible dish. The evaluation reports those cases separately.
+
+The 40 supplied cases use 13 distinct messages. A separate [wording suite](backend/scripts/wording.ts) exercises different phrasing and stops at preview. It checks the requested menu, dish, quantity, timing, spice or conflict explanation where applicable. The runner keeps the same safety checks and never sends these extra expectations to Genie.
+
+See the [full evaluation](docs/evaluations.md) and [build order](docs/build-order.md) for results and next steps.
