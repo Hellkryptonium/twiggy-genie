@@ -1,5 +1,6 @@
 import {
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -25,7 +26,12 @@ export class CartController {
 
   @Get()
   async view(@Req() req: Request) {
-    return this.cart.view((await this.identity.profile(req)).id);
+    const { id } = await this.identity.profile(req);
+    // A different tab can change the cookie before this page refreshes its session.
+    const expected = req.get('X-Profile-Id');
+    if (expected !== undefined && expected !== id)
+      throw new ConflictException('Active profile changed');
+    return this.cart.view(id);
   }
 
   @Post('items')

@@ -3,6 +3,7 @@
 **/node_modules
 database/migrations
 pnpm-lock.yaml
+frontend/src/routeTree.gen.ts
 twiggy_genie_v1
 backend/AGENTS.md
 /AGENTS.md

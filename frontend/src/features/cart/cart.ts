@@ -1,0 +1,36 @@
+import { queryOptions } from '@tanstack/react-query';
+import { sessionQuery } from '../auth/session';
+
+export type Cart = {
+  restaurant_name: string | null;
+  items: {
+    dish_id: string;
+    name: string;
+    quantity: number;
+    subtotal: number;
+    restriction: string | null;
+  }[];
+  total: number;
+  budget: number;
+  eta_minutes: number;
+  checkout_ready: boolean;
+};
+
+export function cartQuery(profileId: string) {
+  return queryOptions({
+    queryKey: ['cart', profileId],
+    gcTime: 0,
+    retry: false,
+    networkMode: 'always',
+    queryFn: async ({ signal, client }): Promise<Cart> => {
+      const response = await fetch('/api/cart', {
+        headers: { 'X-Profile-Id': profileId },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+      });
+      if ([401, 404, 409].includes(response.status))
+        await client.invalidateQueries({ queryKey: sessionQuery.queryKey });
+      if (!response.ok) throw new Error('Cart unavailable');
+      return response.json();
+    },
+  });
+}

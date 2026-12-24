@@ -7,5 +7,6 @@ coverage/
 !.env.staging.example
 *.log
 *.tsbuildinfo
+.tanstack/
 /AGENTS.md
 /mcp.json

@@ -8,11 +8,12 @@ import {
   Post,
   Put,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
-import type { Request } from 'express';
-import { IdentityService } from './identity.service.js';
+import type { Request, Response } from 'express';
+import { IdentityService, profileTag } from './identity.service.js';
 import { evalProfile, parseInput, webProfile } from './profile.js';
 
 @Controller()
@@ -23,8 +24,13 @@ export class IdentityController {
 
   @Get('profile')
   @Header('Cache-Control', 'no-store')
-  profile(@Req() req: Request) {
-    return this.identity.profile(req);
+  async profile(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const profile = await this.identity.profile(req);
+    res.setHeader('ETag', profileTag(profile));
+    return profile;
   }
 
   @Put('profile')
@@ -32,6 +38,8 @@ export class IdentityController {
     return this.identity.saveProfile(
       await this.identity.webUser(req),
       parseInput(webProfile, body),
+      req.headers['if-none-match'] === '*',
+      req.headers['if-match'],
     );
   }
 

@@ -1,0 +1,35 @@
+@import '@fontsource-variable/dm-sans';
+@import '@fontsource-variable/fraunces';
+@import '@fontsource-variable/fraunces/wght-italic.css';
+@import 'tailwindcss' source(none);
+@source './**/*.tsx';
+
+@theme {
+  --font-sans: 'DM Sans Variable', system-ui, sans-serif;
+  --font-display: 'Fraunces Variable', Georgia, serif;
+  --color-cream: #fffaf0;
+  --color-coffee: #37271e;
+  --color-terracotta: #b2381e;
+  --color-leaf: #46633d;
+  --color-sand: #e6d2bb;
+  --color-porcelain: #fffdf9;
+}
+
+@layer base {
+  body {
+    @apply bg-cream text-coffee antialiased;
+  }
+  button:enabled {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-leaf);
+    outline-offset: 4px;
+  }
+}
+
+@layer components {
+  .field {
+    @apply mt-1.5 block h-12 w-full rounded-xl border border-[#c6a586] bg-porcelain px-4 text-base text-coffee placeholder:text-[#856a58] focus:border-terracotta focus:outline-2 focus:outline-offset-1 focus:outline-terracotta;
+  }
+}
