@@ -22,6 +22,13 @@
       "when": 1797974998181,
       "tag": "0002_ordering",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797979829512,
+      "tag": "0003_genie_history",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,7 @@ import {
   integer,
   jsonb,
   primaryKey,
+  serial,
   pgEnum,
   pgTable,
   text,
@@ -192,7 +193,29 @@ export const confirmations = pgTable('confirmations', {
   cart: jsonb().notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   awaitingSecond: boolean('awaiting_second').notNull().default(false),
+  genieSessionId: text('genie_session_id').references(() => session.id, {
+    onDelete: 'set null',
+  }),
+  genieReplyId: uuid('genie_reply_id'),
 });
+
+// One chronological thread per shopper. A row contains one completed exchange.
+export const genieTurns = pgTable(
+  'genie_turns',
+  {
+    id: serial().primaryKey(),
+    profileId: profileId(),
+    message: text().notNull(),
+    reply: text().notNull(),
+    status: text().notNull(),
+    context: jsonb().notNull(),
+    orderId: uuid('order_id'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [index('genie_turns_profile_idx').on(t.profileId, t.id)],
+);
 
 export const orders = pgTable(
   'orders',
