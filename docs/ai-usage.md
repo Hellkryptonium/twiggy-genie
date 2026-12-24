@@ -216,3 +216,77 @@ A two-tab Chrome check found that one shopper’s unfinished form could create a
 Desktop Chrome at 1366 × 768 and mobile Chrome emulation with touch at 390 × 844 passed signup, reload during setup, cancel and save, cart refresh, sign-out and return login. The saved ₹350 limit and dosa returned with a blank draft. The desktop run also checked duplicate signup and the mobile run checked wrong-password recovery. Better Auth warned about a shared rate limit on loopback. Proxy settings stayed unchanged.
 
 The frozen install, lint, type checks, 112 unit and component tests, 68 HTTP end-to-end tests and production build passed locally. These were automated checks with Gemini disabled. A physical phone and Render remain unverified.
+
+### F15–F18 · Render verification
+
+I deployed manually and asked Codex to check the hosted app before starting browser chat. On 24 December 2026 UTC, Codex confirmed `10575e3` was live in the Render dashboard, compared the served assets with a fresh build and checked migration `0003` and catalogue fidelity with read-only Neon queries.
+
+Codex ran the [MCP SDK check](staging.md#6-verify-ordering), PowerShell requests and a temporary Playwright adaptation of the [local account check](../backend/scripts/verify-account.mjs) against Render. The [hosted results](staging.md#8-hosted-verification) include desktop and emulated mobile Chrome, a stale form after switching accounts, a replayed high-value approval and [one search that reached Gemini](evaluations.md#hosted-smoke-check). The full intent suite was not repeated on staging.
+
+Codex repeated the local checks with Gemini disabled. GitHub Actions stopped before running tests. The Render logs also showed Better Auth’s shared rate-limit warning. Proxy settings stayed unchanged pending verification of the forwarded client address. A physical phone check remains open.
+
+### F18.7 · Better Auth rate limits
+
+I asked to fix the shared limit before F19.1. Codex checked the installed Better Auth implementation, Render's documentation and Cloudflare's header rules. The public response showed Cloudflare in the path. The Render log identified a missing usable address without showing the incoming headers.
+
+Codex wrote [three HTTP tests](../backend/src/modules/identity/auth-rate-limit.e2e-spec.ts) and reproduced the problem locally before editing the [auth middleware](../backend/src/configure-app.ts). With a simulated forwarded chain, the second client's first attempt got 429. After the change it reached form validation (400) while the first client remained limited. In a separate local production build check, an invalid client header triggered the shared warning and the fourth request still returned 429.
+
+Lint, type checks, 112 unit and component tests, 71 HTTP tests, the production build and both Chrome account journeys passed locally. The browser checks no longer logged the shared-limit warning. The [two-network Render check](staging.md#9-verify-auth-rate-limits) awaits manual deployment.
+
+### F19.1 · Streaming chat and MCP activity
+
+I wanted chat to keep the café design and show the work behind a recommendation. Codex implemented [streaming on the existing POST](../backend/src/modules/genie/genie.controller.ts), instrumented the actual MCP calls and connected the [React panel](../frontend/src/features/chat/ChatPanel.tsx) to history and the cart using TanStack Query. The server sends verified reply lines after resolving the answer. Tool activity can arrive earlier.
+
+The first HTTP tests affected another test's conversation and reached the existing request limit. Codex moved the [stream checks](../backend/src/modules/genie/stream.e2e-spec.ts) into a separate app fixture. A Windows build also confused `Chat.tsx` with `chat.ts`, so the component became `ChatPanel.tsx`. A Chrome inspection failed when the reader cancelled the completed response. Releasing the reader lock preserved the response for inspection on repeat.
+
+Codex extended [the automated Chrome journey](../backend/scripts/verify-account.mjs) with a direct search and reload. A separate [local walkthrough](evaluations.md#f191-browser-check) used temporary accounts, declined the cart preview on both layouts and exercised live Gemini on desktop.
+
+The final local run passed lint, type checks, 117 unit and component tests, 75 HTTP tests, the production build and both Chrome journeys with Gemini disabled. Hosted streaming and a physical phone remain unverified.
+
+### F19.2 · Browser ordering
+
+I asked for dish cards, cart controls and dedicated checkout buttons in the same design. In my Delhi test, Genie suggested Rogan Josh and Kung Pao Chicken but lost the list when I said “second one”. I also reported that CI had passed. Codex checked [run 3](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51642414649) for `10575e3`. That run covers the earlier pushed revision.
+
+Codex connected the [cards](../frontend/src/features/chat/DishCards.tsx) and [cart](../frontend/src/features/cart/CartPanel.tsx) to the existing chat request. It added [selection tests](../backend/src/modules/genie/selection.e2e-spec.ts) using a controlled ranking, real MCP tools and the seeded database. The [Delhi replay](evaluations.md#f192-delhi-selections) now reaches the ₹231 preview without another model call. The local catalogue also explained the empty dosa search.
+
+Codex extended the [account journey](../backend/scripts/verify-account.mjs) to cover adding a dish, declining, reviewing and reloading. A separate Chrome run caught a split mobile price and stalled on the 21st chat request across two shoppers. A [two-account test](../backend/src/modules/genie/stream.e2e-spec.ts) reproduced a 429 on the second account's first request. Codex kept prices together and scoped the 20-request chat limit to the authenticated account. Both layouts then passed in one run.
+
+Local lint, type checks, 121 unit and component tests, 82 HTTP tests and the production build passed. Desktop Chrome and mobile emulation showed one approval at ₹2,000 and two at ₹2,100. Codex placed and cancelled simulated ₹2,100 orders locally. These checks used no live Gemini calls. Render verification is pending.
+
+### F20 · Live order tracking
+
+I chose server-sent events and wanted the chat to recover the current order status after a disconnect. Codex reused the [existing simulator and ownership checks](../backend/src/modules/ordering/orders.controller.ts), exposed the order ID in the placement response and added a [tracking card](../frontend/src/features/chat/OrderTracker.tsx) to the existing café design. The server checks each connected order every five seconds. The [architecture notes](../ARCHITECTURE.md#live-order-tracking) explain the read cost and why the current snapshot is enough.
+
+Codex added [HTTP tests](../backend/src/modules/ordering/ordering.e2e-spec.ts), [component tests](../frontend/src/features/chat/chat.spec.tsx) and reload and cancellation checks to the [Chrome journey](../backend/scripts/verify-account.mjs). A separate [local run](evaluations.md#f20-live-tracking) interrupted the desktop stream after acceptance, reloaded during preparation and reached delivery with one placement. Mobile emulation recovered after an offline interval and received the cancellation.
+
+Local lint, type checks, 123 unit and component tests, 85 HTTP tests, the production build and both Chrome journeys passed. No Gemini calls, migration or new configuration were needed. Render streaming and physical phone checks are still open.
+
+### F21.1 · Model visibility and conversational baseline
+
+I asked how often Genie really uses Gemini after my Delhi test. I saw three variants of Bhel Puri, an unexplained failure when adding a dish from a different restaurant, and the same generic question twice when I asked who Genie was. With limited API quota, I wanted a baseline before changing the conversation logic.
+
+Codex reused the existing usage records for [development diagnostics](../ARCHITECTURE.md#measuring-model-use) and added [three conversations](../backend/scripts/conversation.ts) to the evaluation runner. The scorer reads the actual cart after each turn. The extra Rogan Josh search makes the conflict reproducible independently of the model ranking. Codex added [scorer](../backend/src/modules/genie/eval.spec.ts), [HTTP](../backend/src/modules/genie/stream.e2e-spec.ts) and [browser component](../frontend/src/features/chat/chat.spec.tsx) tests.
+
+Codex ran the [live local baseline](evaluations.md#f211-conversational-baseline) with Gemini 3.5 Flash Lite. Six of twelve checks passed. Three turns used four model calls without a provider failure. Both introduction questions reached Gemini, then the server returned its generic clarification. The protected cart still needed a useful explanation. This milestone records the behavior before changing it.
+
+Local lint, type checks, 126 unit and component tests, 86 HTTP tests and the production build passed. Codex checked the development labels and reload behavior in desktop Chrome and mobile emulation with a simulated model response. Both production Chrome journeys passed without the labels. The hosted build remains unchanged.
+
+### F21.2 · Conversational replies
+
+I wanted Genie to answer naturally and keep model calls low. In my earlier test, “who are you” repeatedly produced a question about cuisine. Codex added a [dialogue helper](../backend/src/modules/genie/dialogue.ts) for common questions and comparisons, updated the Gemini instructions and limited model-written questions to short food preferences. The server still supplies profile facts and checks cart changes and approvals. The [HTTP tests](../backend/src/modules/genie/dialogue.e2e-spec.ts) include an invented price and an unverified allergy claim.
+
+The first free-form check returned HTTP 503. The separate Gemini diagnostic reported a billing problem. I restored API access and Codex verified `READY`. During live checks a request for food suggestions was mistaken for conversation, and a question about the fastest displayed dish produced a new menu search. Codex adjusted the instructions and made explicit price and ETA comparisons use the existing cards. The [comparison notes](evaluations.md#f212-conversational-replies) distinguish the development attempts from the recorded run.
+
+Codex reran the same 12 checks. Eight passed with two Gemini calls and zero detected violations. The four remaining misses concern cart context and repetitive suggestions. Local lint, type checks, 135 unit and component tests, 90 HTTP tests, the production build and both Chrome journeys passed. With the key disabled, desktop Chrome and mobile emulation also completed eight turns each, including the request for one question, the fastest-option comparison, the ₹277 preview and a decline. No deployment was made.
+
+### F21.2.1 · Budget and MCP audit
+
+I challenged the explanation that Pune had no paneer biryani. I wanted Genie to check whether the office order could fit the budget first. Codex compared the 40 profiles with the tool schemas and found that search accepted only a unit price and the token endpoint required a budget missing from 39 fixtures. Codex implemented quantity-aware discovery, reused the runner's ₹1,000 default for omitted evaluation budgets and separated a budget warning from an actual second approval in the scorer.
+
+Codex generated [SDK checks](../backend/src/modules/mcp/discovery.e2e-spec.ts) and ran the [local chat replay](evaluations.md#f2121-budget-and-mcp-audit). Adding the Hyderabad comparison initially pushed the shared test shopper past the chat rate limit. The comparison now uses a separate shopper. The production limit stayed unchanged. Local lint, backend type checking, build, 82 backend unit tests and 133 HTTP and MCP tests passed. No hosted verification or deployment was performed.
+
+### Release planning after F21.2.1
+
+I suggested building small working versions of the extras before tuning combinations. Codex reviewed the release changes, recommended staging the current browser and API together and updated the [build order](build-order.md#start-here). The next implementation covers slow Gemini calls and shared request limits. The limits in the plan are starting assumptions until the active project quota is checked.
+
+Codex ran the combined local checks. Formatting, lint, types, catalogue verification, 136 unit and component tests, 133 HTTP and MCP tests and the production build passed. The local [browser check](../backend/scripts/verify-account.mjs) passed on desktop and in mobile Chrome emulation with Gemini disabled. This run did not exercise live Gemini, a physical phone or Render.

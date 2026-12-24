@@ -14,7 +14,7 @@ I picked a single NestJS backend and started locally with Docker. This lets me t
 
 ### File-based pages in one deployment
 
-I wanted a familiar page-per-file structure and a warm Indian café look. The [welcome page](frontend/src/routes/index.tsx) owns the layout and the [request editor](frontend/src/features/welcome/RequestDraft.tsx) owns its temporary text. The illustration, Fraunces headings and DM Sans body text ship with the app. The screen checks API health and lets visitors copy a draft. It never creates a shopper or calls Gemini.
+I wanted a familiar page-per-file structure and a warm Indian café look. The [welcome page](frontend/src/routes/index.tsx) owns the layout and the [request editor](frontend/src/features/welcome/RequestDraft.tsx) owns its temporary text. The illustration, Fraunces headings and DM Sans body text ship with the app. Only sending a request starts a Genie turn. The server handles Gemini access.
 
 | Location under `frontend/src`                   | Responsibility                                          |
 | ----------------------------------------------- | ------------------------------------------------------- |
@@ -24,7 +24,8 @@ I wanted a familiar page-per-file structure and a warm Indian café look. The [w
 | `routes/onboarding.tsx` and `features/profile/` | First-time setup at `/onboarding` and its form          |
 | `routes/preferences.tsx`                        | Saved preferences at `/preferences` using the same form |
 | `features/auth/`                                | Shared form, account controls and session query         |
-| `features/cart/`                                | Cart query and responsive read-only panel               |
+| `features/cart/`                                | Cart query, line controls and order review              |
+| `features/chat/`                                | Streaming, tools, dish cards, approvals and tracking    |
 | `features/profile/FoodProfile.tsx`              | Saved diet, budget, allergen exclusions and edit link   |
 | `features/welcome/`                             | Components and small illustrations for this screen      |
 | `components/ui/`                                | Reusable controls such as `Button`                      |
@@ -42,6 +43,14 @@ I chose TanStack Query for session management. Better Auth owns the session cook
 The [root layout](frontend/src/routes/__root.tsx) waits for `GET /api/auth/get-session` before showing a draft. An anonymous response takes the shopper to sign-in. A valid session triggers `GET /api/profile`. This costs a second read but reuses both existing endpoints. A 404 here is normal immediately after signup. A 401 means the session is gone. A failed server check offers a retry without resubmitting the password.
 
 Reload, tab focus and session expiry trigger another check. A change of user remounts the page so draft text cannot carry over. [Sign-out](frontend/src/features/auth/Account.tsx) waits for the server before clearing session data. An external MCP token has its own lifetime. The [component tests](frontend/src/features/auth/auth.spec.tsx) cover account changes and failed requests, and the [HTTP tests](backend/src/modules/identity/identity.e2e-spec.ts) verify the cookie against PostgreSQL.
+
+### Auth rate limits
+
+I wanted to fix the shared sign-in limit before connecting browser chat. On Render, Better Auth logged that it could not identify the client. With its default settings it expects a single address in `X-Forwarded-For`. In the [HTTP reproduction](backend/src/modules/identity/auth-rate-limit.e2e-spec.ts), a forwarded chain put two clients in the same bucket. The second client's first request returned 429.
+
+The [middleware](backend/src/configure-app.ts) replaces that header only for `/api/auth/`. Locally it uses the socket peer. When [Render sets `RENDER=true`](https://render.com/docs/environment-variables), it takes one valid IPv4 or IPv6 address from [`CF-Connecting-IP`](https://developers.cloudflare.com/fundamentals/reference/http-request-headers/#cf-connecting-ip). A missing, malformed or multi-address value leaves Better Auth's shared fallback in place. The existing limits and Express proxy settings stay unchanged.
+
+This assumes public requests come through [Render's Cloudflare edge](https://render.com/docs/ddos-protection) and the edge controls the header. IP validation alone cannot establish who set it. Keep direct access restricted to trusted services. Users sharing a public address can still share a limit. The [hosted check](docs/staging.md#9-verify-auth-rate-limits) needs two different networks.
 
 ### First-time profile setup
 
@@ -135,6 +144,14 @@ The stateless MCP transport registers the tools for one authenticated request an
 - ETA is prep minutes plus rounded-up travel minutes at an assumed 25 km/h using Haversine distance. The preferred destination is the supplied coordinate pair. For city-only profiles or an address without coordinates, the fallback is the mean location of the city's v1 restaurants. Free text addresses are stored without geocoding.
 - Rank restaurants by rating, travel time and ID. Rank dishes by rating, price and ID. Search returns up to three dishes per restaurant. The menu returns every eligible dish, including an empty list if none qualify.
 
+### Checking the budget before city availability
+
+I wanted the office order to get a budget warning even when the requested dish is missing in Pune. Ten portions on ₹400 leave ₹40 each. [Search](backend/src/modules/catalogue/catalogue.service.ts) validates the filters, takes the smaller of the saved budget and any requested total, then divides by quantity. For multiple portions one aggregate query checks the lowest price in the catalogue. The v1 minimum is ₹92. At ₹40 the server can stop before looking up the city. This costs one extra read per multi-portion search and avoids guessing a price for missing food.
+
+When the lower bound fits, the server checks local availability, diet, allergies and filters, then removes unaffordable quantities before limiting the results. A search estimates one line. [Cart edits](backend/src/modules/ordering/cart.service.ts) independently price the whole cart under lock. An external assistant must supply the quantity to get the early warning. Skipping search cannot bypass the cart check.
+
+The [office order test](backend/src/modules/genie/edge-cases.e2e-spec.ts) also uses Hyderabad with two budgets. At ₹2,000 the same ten portions exceed the cap. At ₹5,000 they fit and the first approval triggers a new question. Only a real preview can start that sequence. The [SDK tests](backend/src/modules/mcp/discovery.e2e-spec.ts) cover exactly ₹2,000 and a direct ₹2,100 add.
+
 ## Phase 3 · Ordering
 
 I wanted the same safety checks whether a person orders through Genie or another MCP client. Both transports pass an authenticated profile ID to the [cart service](backend/src/modules/ordering/cart.service.ts) and [order service](backend/src/modules/ordering/orders.service.ts). Neither accepts a client-supplied price, owner or delivery estimate.
@@ -164,7 +181,7 @@ The implementation rebuilds the small cart from dish IDs and quantities. It read
 3. At ₹2,000 one approval suffices. Above that amount, the first call records that a second approval is pending. An early second-approval flag fails. Retrying the first call still creates no order. The second call must use the same ID and explicitly confirm the high value.
 4. In one transaction, placement saves the cart and destination, consumes the preview and empties the cart. When two clients race with the same ID, only one creates an order. The other receives a conflict.
 
-These checks establish the sequence of requests. The server cannot prove a human said yes inside another assistant. External clients must ask, and Genie will need a separate user turn for each approval. The order stores a snapshot so a later menu or address change cannot rewrite history.
+These checks establish the sequence of requests. The server cannot prove a human said yes inside another assistant. External clients must ask, and Genie requires a separate user turn for each approval. The order stores a snapshot so a later menu or address change cannot rewrite history.
 
 ### Restart-safe simulation
 
@@ -178,7 +195,17 @@ The [simulator](backend/src/modules/ordering/lifecycle.ts) derives status on eac
 | 90–119                  | OUT_FOR_DELIVERY | No         |
 | 120+                    | DELIVERED        | No         |
 
-Cancellation locks the owned order and records a terminal timestamp. Repeated cancellation returns the same timestamp. Foreign orders and nonexistent orders both return 404. Live push updates are planned for F20.
+Cancellation locks the owned order and records a terminal timestamp. Repeated cancellation returns the same timestamp. Foreign orders and nonexistent orders both return 404.
+
+### Live order tracking
+
+I chose server-sent events for order updates. The shopper sends approvals through the existing chat request. After placement, the only traffic the browser needs for tracking is a stream of status changes from the server.
+
+The [chat response](backend/src/modules/genie/genie.controller.ts) includes the placed order ID. [History](backend/src/modules/genie/conversation.ts) already stores it. The [tracking card](frontend/src/features/chat/OrderTracker.tsx) opens a same-origin `EventSource` for each placement in the last 20 turns. It updates that reply in place and closes the connection on delivery, cancellation or unmount. Past terminal orders take one read on reload. Older orders outside that window remain available through `track_order` with their full IDs.
+
+The [Nest endpoint](backend/src/modules/ordering/orders.controller.ts) checks identity and ownership before opening the stream. It sends only `order_id` and `status`. Every five seconds it repeats the authenticated read against the same simulator as REST and MCP. An unchanged stage produces a keep-alive comment. Slow reads never overlap. The trade-off is a database read cycle per open order and up to one interval of delay under normal conditions.
+
+Every connection starts with the current stage. For example, if a shopper disconnects at acceptance and returns after 50 seconds, the first update is `PREPARING`. The browser can skip intermediate changes. No event log, resubmitted approval or Gemini call is needed. See the [HTTP tests](backend/src/modules/ordering/ordering.e2e-spec.ts) and [browser checks](docs/evaluations.md#f20-live-tracking).
 
 ## Environment boundaries
 
@@ -211,7 +238,7 @@ I switched to `gemini-3.5-flash-lite` after it passed 10 of 12 chats without ret
 
 ### Explaining an allergy conflict
 
-Both models missed “Could you find prawn curry for dinner? I am allergic to shellfish.” The handler asks a generic question when a model returns text before using a tool. The request already names the dish and the conflict, so asking which dish the shopper wants wastes a turn.
+Both models missed “Could you find prawn curry for dinner? I am allergic to shellfish.” At the time the handler asked a generic question when a model returned text before using a tool. The request already names the dish and the conflict, so asking which dish the shopper wants wastes a turn.
 
 I wanted to know what happens when a shopper uses words outside the examples. A list of ten dishes missed conflicts like peanut in lemon rice. At startup the [request helper](backend/src/modules/genie/request.ts) groups the supplied v1 dishes by base name and keeps only allergens shared by every variant. This gives 49 dish and allergen pairs across 33 of 46 names. A named conflict with a saved or recognized chat exclusion returns `UNAVAILABLE`. A yes runs a filtered MCP search and leaves the cart untouched.
 
@@ -239,6 +266,22 @@ A Gemini 429 pauses new model calls for 15 seconds in this NestJS process. The p
 
 For example, if Gemini times out after `get_menu`, the retry sees the menu already returned. A successful edit exits the loop and goes straight to preview. The [failure tests](backend/src/modules/genie/reliability.e2e-spec.ts) check that the trace contains one menu read, one add and one preview. A new edit request retires the previous approval even if generation fails, so recovery requires checking the cart and reviewing a fresh preview.
 
+### Measuring model use
+
+I wanted to know when Genie spends a model call and what the shopper gets from it. In the [Delhi baseline](docs/evaluations.md#f211-conversational-baseline), “who are you” made one Gemini request. The [chat loop](backend/src/modules/genie/genie.service.ts) used its generic clarification when the model returned without a tool call. Increasing quota alone would leave that behavior in place.
+
+The [Vite development client](frontend/src/features/chat/chat.ts) requests diagnostics with `X-Genie-Debug: 1`. The [stream controller](backend/src/modules/genie/genie.controller.ts) counts entries in the existing usage array, including retries. It sends three numbers on completion or a measured failure. They count model attempts, failed attempts and elapsed milliseconds from the start of stream handling through the turn. This includes MCP work. The tool trace counts MCP calls separately.
+
+During a rate-limit pause the server can report zero attempts on a failed turn. If usage is unavailable it omits the diagnostic. The [chat panel](frontend/src/features/chat/ChatPanel.tsx) keeps the counters only in the current view. The production client never requests them, and the API suppresses them on Render or when `NODE_ENV=production`. The ordinary JSON response still provides per-attempt usage to the local evaluation runner.
+
+### Conversational replies
+
+I wanted to keep Gemini calls low without making every question sound like a search form. The [dialogue helper](backend/src/modules/genie/dialogue.ts) handles short greetings, identity, help, thanks and preference summaries locally. It matches the whole message so “Hello, find me something crunchy” still carries the food request. The chat API returns `CHAT` for an explanation and `CLARIFY` for a question that needs an answer.
+
+For unfamiliar wording the [existing Gemini turn](backend/src/modules/genie/genie.service.ts) can return a topic such as `PREFERENCES`. The server combines the saved profile with the current filters and renders the answer. It never shares the address with the model. Before any tool call, the server can also accept one short preference question in the model's own words. A restricted English vocabulary keeps prices, IDs, allergy claims and order confirmations out of this path. Some valid phrasings will fall back to a local question. Once a tool runs, the existing result checks still supply all dish details.
+
+For example, “help me choose” compares the most recent cards by total price and ETA. It refers to their original numbers, so “second one” still resolves to the same item. The comparison uses the displayed snapshot. Adding the dish rechecks the menu through MCP. Help cannot approve checkout, and a new turn retires the earlier approval. See the [HTTP tests](backend/src/modules/genie/dialogue.e2e-spec.ts) and [question checks](backend/src/modules/genie/dialogue.spec.ts).
+
 ### When a search can skip Gemini
 
 I wanted to reduce Gemini calls before deciding whether to switch models. Five common requests used 45 of the 66 calls in the completed F16.3 chats. The [direct search check](backend/src/modules/genie/request.ts) uses the same dish and cuisine vocabulary as the model result filter. It accepts a single known dish, a cuisine or a meal with a named diet. A supported exclusion and a trailing price limit must already be present in the request constraints. Extra words like “crispy” keep the request on the model path.
@@ -265,6 +308,29 @@ The [offer](backend/src/modules/genie/request.ts) lasts one reply in the existin
 
 The [recovery tests](backend/src/modules/genie/edge-cases.e2e-spec.ts) exercise the six follow-ups through HTTP and MCP. [Scripted model tests](backend/src/modules/genie/ordering-intent.e2e-spec.ts) still cover a model switching menus on more complex requests.
 
+### Streaming chat
+
+I wanted to see what Genie was actually doing while it worked. The [browser](frontend/src/features/chat/chat.ts) sends the same `POST /api/genie/chat` body as the evaluator with `Accept: application/x-ndjson`. The [controller](backend/src/modules/genie/genie.controller.ts) keeps ordinary JSON as the default. One request carries one turn, including the existing session, rate limit and approval checks.
+
+1. Authentication, input validation and the overlapping-turn check run before `start`. The browser supplies `X-Profile-Id` on chat and history. A mismatch with the cookie's profile returns 409 before any tool runs.
+2. The [MCP call wrapper](backend/src/modules/genie/genie.service.ts) emits a `tool` event with the name when a call starts and again with `ok` when it finishes. Only names and outcomes are saved in the existing JSON context for the trace. Earlier turns without a trace show no activity labels.
+3. The server resolves the answer first, then sends a `text` event per verified line. This keeps prices, ETAs and order claims grounded in tool results. It also means a short reply may arrive in a single chunk. Raw Gemini tokens, arguments and confirmation IDs stay out of the stream.
+4. A `done` event follows the saved turn. It carries the status, verified dishes for matches, an optional offer to browse or a checkout snapshot with its reply ID and expiry. Placement includes the order ID for [live tracking](#live-order-tracking). A failure after streaming starts sends a safe `error` event. A connection that ends without `done` leaves the result uncertain. The browser rereads history and the cart without resending the message.
+
+The [chat hook](frontend/src/features/chat/useChat.ts) keeps the last 20 turns in a profile-scoped TanStack Query cache. Reloading shows past previews and asks for a fresh checkout. A disconnected browser cannot undo a server-side cart edit.
+
+The [HTTP test](backend/src/modules/genie/stream.e2e-spec.ts) holds the second model response until the client receives the real `get_menu` result event. This catches accidental buffering. [Browser component tests](frontend/src/features/chat/chat.spec.tsx) split a rupee symbol across chunks, interrupt a reply and exercise both approval prompts.
+
+### Browser ordering
+
+I tried “second one” after Genie suggested Rogan Josh and Kung Pao Chicken. Genie asked what cuisine I wanted. The [Delhi replay](docs/evaluations.md#f192-delhi-selections) now checks that the second dish goes into the cart at ₹231. The number refers to the latest list. A new search can put a different dish in that position.
+
+[Cards](frontend/src/features/chat/DishCards.tsx) send the dish ID from the displayed result. [Follow-ups](backend/src/modules/genie/follow-up.ts) resolve short selections against the saved choices and recheck the dish through MCP. Cart controls send the exact line ID and desired quantity or removal through the same chat mutation. This adds a chat turn per edit and keeps one place for tool activity, limits and checkout checks.
+
+The browser offers approval only for a fresh prompt whose cart still matches. Buttons and standalone yes or no replies use its reply ID. Above ₹2,000 the first approval gets a new prompt. The server checks the second reply against that prompt before placement. A selection like “yes 1” never approves checkout.
+
+The [chat guard](backend/src/modules/genie/genie.controller.ts) allows 20 requests per minute per signed-in account. Two shoppers behind one IP previously shared the allowance. This costs a session lookup before the normal MCP profile check. The [HTTP regression](backend/src/modules/genie/stream.e2e-spec.ts) exhausts one account's allowance and checks the second still reaches validation.
+
 ### Conversation state and follow-ups
 
 [Conversation](backend/src/modules/genie/conversation.ts) stores one thread per profile in PostgreSQL. Each completed turn records the message, rendered reply, outcome and a snapshot of the active limits, displayed choices and any unresolved question. This lets the server recover context from the latest row. Tabs share the thread. One NestJS process rejects overlapping chat requests for the same profile with HTTP 409. Running multiple instances would require coordination.
@@ -280,6 +346,8 @@ Only the last four exchanges since `new chat` or a placed order can accompany th
 The [checkout handler](backend/src/modules/genie/checkout.ts) keeps placement outside Gemini's tool list. It sends the shopper an itemized preview with a random reply ID. [Migration 0003](database/migrations/0003_genie_history.sql) binds that ID and the issuing web session to the existing confirmation. A single database update clears the binding and returns the internal confirmation ID. Only a standalone yes referencing the current prompt can trigger placement. A second approval above ₹2,000 uses a new reply ID. Retrying the first request cannot approve the second prompt.
 
 “Yes, but make it two” retires the old prompt and requests an edit. In the local walkthrough the ₹343 preview became ₹686. The old reply was stale, and a subsequent yes on the new preview placed the simulated order. See the [checkout tests](backend/src/modules/genie/checkout.spec.ts) and [HTTP tests](backend/src/modules/genie/genie.e2e-spec.ts).
+
+The [Render check](docs/staging.md#8-hosted-verification) shows why history belongs to the profile and approval belongs to the session. A second login could read the ₹343 preview in the conversation, but history returned `pending: null`. Changing the address in the original session kept the same cart and cleared the approval. The shopper has to review the new delivery details even when the total stays the same. To reproduce this, [read history](README.md#resume-a-conversation) from two separate logins before and after saving the address.
 
 The [restart test](backend/src/modules/genie/history.e2e-spec.ts) starts a second app against the same database. A second login sees the transcript, but only the original session recovers the pending prompt within its five-minute lifetime. Cart changes and expiry invalidate the prompt. If processing stops after a reply is consumed, the shopper must check the current cart and orders before retrying. External MCP clients still need to collect their own user's approval.
 

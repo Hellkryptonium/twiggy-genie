@@ -171,7 +171,7 @@ Deploy the frontend and API together. This change needs no new environment varia
 1. Choose **Edit** beside **Food profile** in two tabs on the same test account. Confirm the saved city, address, diet, allergens and budget. Change the budget in the first tab, cancel and reopen. The original amount should remain.
 2. Save a different budget in the first tab. Try saving the older form in the second. Expect HTTP 412 and a message to refresh. Reload and check the newer budget.
 3. Sign out and use another test account. Check that the previous address and exclusions are gone. An account without a profile should go to setup even on a direct visit to `/preferences`.
-4. Before release, run the [local profile and checkout tests](../README.md#try-the-web-preview) against Docker. They cover the pending Genie approval and the REST confirmation. The browser checkout controls are planned for F19.2.
+4. Before release, run the [local profile and checkout tests](../README.md#try-the-web-preview) against Docker. They cover the pending Genie approval and the REST confirmation. Check [browser ordering](#11-verify-browser-ordering) separately.
 
 ### F18.5 signed-in layout
 
@@ -190,4 +190,94 @@ Run [`pnpm account:verify`](../README.md#verify-the-account-journey) locally bef
 2. Sign up, reload during onboarding, save a profile and verify it after refresh. Cancel an address change, reopen the editor and confirm the original value. Save a new budget and check the home page.
 3. Type a draft, refresh the cart and verify the draft survives. Sign out, reload and use Back. Private pages should stay inaccessible. Sign in again and verify the saved preferences and a blank draft.
 4. For the account-switch case, leave setup unfinished in one tab. Sign out in a second tab and sign up as a different shopper. The first tab should reset on refocus. If the stale form submits before the refresh, expect HTTP 409. The new shopper must still have an empty setup form.
-5. Check the deployment logs for Better Auth’s shared rate-limit warning. It appeared on the local loopback server. Verify how the hosting proxy identifies clients before changing trusted proxy settings.
+5. Check the deployment logs for Better Auth’s shared rate-limit warning. Verify how the hosting proxy identifies clients before changing trusted proxy settings.
+
+## 8. Hosted verification
+
+On 24 December 2026 UTC, Render marked [`10575e3`](https://github.com/Hellkryptonium/twiggy-genie/commit/10575e3763ed5599d49d0b7548051f7d9fb097b8) **Live** after the manual deployment. The full revision matched GitHub `main` and the local checkout. The JavaScript, CSS and cloche SVG linked from the [home page](https://twiggy-genie-0e0k.onrender.com/) matched the SHA-256 hashes of a fresh local build.
+
+| Check                                                      | Observed on staging                                                                                                                                                                                                                     |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Neon                                                       | Read-only queries confirmed the `0003` migration record, `genie_turns`, its profile index, both approval columns and validated foreign keys. All 120 restaurants and 3,000 dishes matched v1 field by field.                            |
+| Routing and access                                         | Health returned 200 and `/preferences` served HTML. A missing API route returned 404. Signed-out requests to profile, history and MCP returned 401.                                                                                     |
+| [MCP SDK](#6-verify-ordering)                              | All ten tools and their schemas passed. Invalid additions and stale or reused confirmations were rejected. The client placed, tracked and cancelled a simulated ₹343 order.                                                             |
+| [Genie API](evaluations.md#hosted-smoke-check)             | The direct search and allergy check used zero model calls. A free-form search reached Gemini 3.5 Flash Lite. In Delhi, accepting alternatives left the cart empty. Selecting the first option produced a ₹184 preview for two portions. |
+| [History and checkout](../README.md#resume-a-conversation) | A second login saw the same history with no pending approval. An address edit kept the ₹343 cart and cleared the previous prompt. A fresh preview had a new reply ID.                                                                   |
+| High-value checkout                                        | In Pune, 21 × D0558 cost ₹2,100. The first yes returned `SECOND_CONFIRMATION_REQUIRED` with a new reply ID and no order. Replaying the first yes returned `STALE`. The test declined the second prompt.                                 |
+| [Account journey](#f186-account-journey)                   | Desktop Chrome (1366 × 768) and touch emulation (390 × 844) passed signup, reload during setup, editing, sign-out, Back and return login. The ₹350 budget and ₹343 cart returned with a blank draft. No draft reached chat.             |
+| Concurrent tabs                                            | An outdated preference edit returned 412. Submitting unfinished setup after switching accounts returned 409. The new shopper still had no profile and the address field was empty.                                                      |
+
+The browser checks used fresh sessions and the same-session cart API to populate the read-only cart. Five synthetic web accounts, their test history, one evaluation identity and the cancelled order remain in staging. The local `pnpm account:verify` command targets Docker. Use the steps in section 7 to repeat the hosted journey.
+
+### Open release checks
+
+- Better Auth logged a shared per-path rate limit on Render as well as on loopback. Sign-in passed, but users on the same route could throttle each other. F18.7 addresses this locally. [Hosted verification](#9-verify-auth-rate-limits) is pending.
+- [GitHub Actions run 3](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51642414649) initially stopped before verification because of a billing restriction. GitHub now reports success for `10575e3`. Check the new revision separately after pushing F18.7 through F21.2.1. This is a code-only release. Keep the existing Neon schema, seed and environment. Deploy the web and API together from the same passing commit.
+- Repeat the journey on a physical phone. The `10575e3` web preview kept messages as drafts. Chat and approval checks used the API.
+
+## 9. Verify auth rate limits
+
+F18.7 requires a manual Render deploy. No migration, reseed or new environment value is needed. Render sets `RENDER=true`. The [auth middleware](../backend/src/configure-app.ts) assumes the public service receives a single `CF-Connecting-IP` controlled by Cloudflare. The public response confirmed Cloudflare was in the path. Only a check after deployment can show whether the app gets a usable address.
+
+1. Confirm the deployed revision in Render. Use two clients with different public addresses, for example a laptop on Wi-Fi and a phone on mobile data. Two tabs on one network can share a limit.
+2. During a quiet period, open [sign-in](https://twiggy-genie-0e0k.onrender.com/login) on the phone and prepare a valid test login. Leave the form ready to submit. Wait at least ten seconds after any prior sign-in attempts.
+3. Run this in PowerShell 7 on the laptop. The empty requests create no accounts. The first three should reach validation (400). The fourth should hit Better Auth's existing limit (429).
+
+   ```powershell
+   $url = 'https://twiggy-genie-0e0k.onrender.com/api/auth/sign-in/email'
+   1..4 | ForEach-Object {
+     (Invoke-WebRequest -Uri $url -Method Post -ContentType 'application/json' -Body '{}' -SkipHttpErrorCheck).StatusCode
+   }
+   ```
+
+4. While the laptop is limited, submit the phone login. Expect success. After ten quiet seconds, repeat one empty request on the laptop and expect 400. Check the new deployment's logs for the shared-limit warning. Record the revision and outcomes without recording credentials or IPs.
+
+If both clients are blocked or the warning returns, confirm the proxy path and whether the edge supplies and overwrites the client header. Keep the shared fallback enabled until the address source is verified. The [local regression](../backend/src/modules/identity/auth-rate-limit.e2e-spec.ts) simulates the header and cannot establish that deployment property.
+
+## 10. Verify streaming chat
+
+Deploy the API and web build together. F19.1 reuses migration `0003` and the existing server-side Gemini settings. No new variable, seed step or migration is required. Keep one instance for the per-profile turn guard.
+
+1. Follow the [browser walkthrough](../README.md#try-streaming-chat) with synthetic data. Check desktop and phone layouts. Verify a direct dosa search, a numbered selection, the current total and a decline. Refresh and check that the activity remains visible.
+2. In the browser Network panel, check that the authenticated chat POST returns `application/x-ndjson`. Use **Find a crispy dosa** for a model-backed search. Look for activity before the final reply. Fast calls can arrive together. If the whole turn consistently appears at once, compare with the [local streaming test](../backend/src/modules/genie/stream.e2e-spec.ts) and check for proxy buffering.
+3. Check that [regular API chat](../README.md#try-genie-chat) still returns JSON. Reload a checkout preview in the browser and check that it asks for a fresh checkout. Never share request headers or live reply IDs in the walkthrough.
+
+## 11. Verify browser ordering
+
+F19.2 changes the final stream event and its browser reader. Deploy the web build and API together. Keep migration `0003`, the existing catalogue and the same environment settings.
+
+1. On desktop and mobile, repeat [the Delhi example](../README.md#try-browser-ordering). Check that choosing alternatives leaves the cart empty. Compare the ID of the second suggestion with the cart item after sending **2**. A different search can return a different ranking.
+2. Change a quantity, remove a line and confirm the server totals and ETA. Declining keeps the cart. Reload a preview and check that **Review order** is available and the previous approval is gone.
+3. On a Pune vegetarian test profile with ₹3,000 and no exclusions, add 20 units of D0558 to an empty cart using the same session's cart API. Increase to 21 and check that **Continue** produces a second ₹2,100 prompt without placing an order. Choose **Decline**. Decrease to 20 and check the single ₹2,000 approval.
+4. Record the deployed revision, device and results. These checks use simulated orders and synthetic profiles. Ordering actions and typed messages share a limit of 20 chat requests per minute per signed-in account.
+
+## 12. Verify live tracking
+
+Deploy the web build and Nest API together. F20 reuses migration `0003`, the existing origin and the same Neon connection. No new environment settings are required.
+
+1. In a fresh browser session, follow [Try live tracking](../README.md#try-live-tracking) with synthetic details. Check that the placement reply includes a card. In Network, look for one `GET /api/orders/:order_id/events` for that order with `text/event-stream`. The initial status should arrive before delivery.
+2. Leave the tab open through acceptance, then disconnect the network until preparation starts. Reconnect and verify that the card catches up. Reload once. Check the original order reference and make sure no second approval or placement occurred.
+3. Watch for **Out for delivery** and **Delivered**. The stream should close on delivery. If all the changes arrive together, compare the hosted event timing with [the local run](evaluations.md#f20-live-tracking) and check proxy buffering.
+4. On a second simulated order, cancel before preparation using the same shopper's [ordering API](../README.md#try-an-order). Verify the card shows **Order cancelled** after the next check and stays cancelled across reload.
+5. Repeat on a phone. Record the revision, device and observed stages. Keep session headers and real account details private.
+
+## 13. Check development diagnostics stay local
+
+F21.1 needs no new variable or migration. Run the [conversation baseline](evaluations.md#f211-conversational-baseline) against local Docker only. On the deployed web app, send **Find a dosa** and check that the MCP activity remains visible without a model call counter. The chat POST should omit `X-Genie-Debug` and its final stream event should contain no `diagnostics`. The existing JSON evaluation API retains its usage fields.
+
+## 14. Verify conversational replies
+
+F21.2 uses the existing Gemini settings and migration `0003`. After the manual release, use a fresh synthetic profile for [the conversation walkthrough](../README.md#try-a-conversation).
+
+1. Ask **Who are you?** and **What can you help me with?**. Check that Genie answers directly, uses the correct city and opens no checkout prompt.
+2. Ask for **something nice** and answer **a meal, please**. Check for a single question followed by a real menu search. The cart should stay empty.
+3. Compare the three Kung Pao Chicken cards with **help me choose**. Send **second one** and compare the preview with the original card. Ask **Help** instead of approving. Confirm that the previous approval disappears and the cart remains intact.
+4. In a new chat, try a paraphrase such as **What's your role in this app?**. This can consume Gemini quota. Check for a helpful reply without a price, allergy or placement claim invented by the model. Record the wording and outcome separately from the local evaluation.
+
+## 15. Verify budget warnings and approvals
+
+After manual deployment, refresh the MCP tool list. This change needs no migration or new environment variable.
+
+1. Issue a token with `{"city":"Pune","diet":"veg","allergens":[],"budget":400}`. Call `search_restaurants` with `{"query":"paneer biryani","quantity":10}`. Expect empty results and `budget_warning.max_unit_price` of 40. Check that `view_cart` is empty and `preview_order` fails.
+2. In Genie try **order 10 paneer biryanis for the office** with the same preferences. Look for one question about quantity and no approval buttons.
+3. With a fresh vegetarian Hyderabad profile, no allergens and a ₹5,000 budget, repeat the request. Verify the dish, count and total above ₹2,000. Approve once. Expect a fresh approval prompt and no order ID. Decline the second prompt.

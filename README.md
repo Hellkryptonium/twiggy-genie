@@ -4,9 +4,11 @@ Food ordering through MCP-compatible assistants and a dedicated web agent for In
 
 **Phase 3 ordering passed local and public staging checks.** All eight required MCP tools and two cart editing tools are available. Orders are simulated. No payment or delivery takes place.
 
-**Phase 4 is in progress locally.** The [web preview](#try-the-web-preview) supports signup, sessions, profile setup and edits, a private request draft and a [read-only cart](#check-the-signed-in-cart). [Genie chat through the API](#try-genie-chat) remembers suggestions and constraints, recognizes short quantity requests and asks before broadening an unsuccessful search. Checkout waits for a separate approval. See the [40-intent evaluation](#agent-evaluation).
+**[Try the web preview on Render](https://twiggy-genie-0e0k.onrender.com/).** Sign up with test details, set your food preferences and check your cart. The last verified hosted build supports drafts. [Streaming chat](#try-streaming-chat), [dish cards and checkout](#try-browser-ordering) and [live tracking](#try-live-tracking) are available locally and await deployment.
 
-Check the [live health endpoint](https://twiggy-genie-0e0k.onrender.com/api/health) or use `https://twiggy-genie-0e0k.onrender.com` as the base URL in [Try discovery](#try-discovery). The web preview still needs a manual Render release. See the [staging results and CI status](docs/build-order.md#phase-3--ordering) or [repeat the ordering checks](docs/staging.md#6-verify-ordering).
+[Genie chat through the API](#try-genie-chat) remembers suggestions and constraints, recognizes short quantity requests and asks before broadening an unsuccessful search. Checkout waits for a separate approval. See the [40-intent evaluation](#agent-evaluation).
+
+Render served F15–F18 at `10575e3` on 24 December 2026 UTC. See the [hosted checks and open release issues](docs/staging.md#8-hosted-verification), check [live health](https://twiggy-genie-0e0k.onrender.com/api/health) or use `https://twiggy-genie-0e0k.onrender.com` as the base URL in [Try discovery](#try-discovery).
 
 ## Run locally
 
@@ -41,7 +43,50 @@ Upgrading an existing Phase 3 database? Run `pnpm --dir database build`, `pnpm d
 6. Select **Spicy under ₹300** and choose **Copy draft**. This copies text to your clipboard. The draft stays on the home page and clears when you leave it. **Sign out**, reload and sign in again. Setup should be skipped and the saved preferences should remain.
 7. To check the single-server build, stop the watchers, run `pnpm build` and then `node backend/dist/main.js`. Open [the built app](http://localhost:3000/). The same server handles `/api` and `/mcp`.
 
-Browser chat and checkout controls are [upcoming](docs/build-order.md#phase-4--genie-and-the-web-app). No Gemini key is needed for profile setup or edits. Run `pnpm --dir frontend test` for the [account](frontend/src/features/auth/auth.spec.tsx), [setup](frontend/src/features/profile/profile.spec.tsx), [preference](frontend/src/features/profile/preferences.spec.tsx) and [draft](frontend/src/welcome.spec.tsx) tests. Run `pnpm --dir backend exec vitest run --config vitest.config.e2e.ts identity.e2e-spec.ts health.e2e-spec.ts` to check [stale approvals and profile saves](backend/src/modules/identity/identity.e2e-spec.ts) and [HTTP routing](backend/src/modules/health/health.e2e-spec.ts) against local PostgreSQL.
+No Gemini key is needed for profile setup or edits. Run `pnpm --dir frontend test` for the [account](frontend/src/features/auth/auth.spec.tsx), [setup](frontend/src/features/profile/profile.spec.tsx), [preference](frontend/src/features/profile/preferences.spec.tsx) and [draft](frontend/src/welcome.spec.tsx) tests. Run `pnpm --dir backend exec vitest run --config vitest.config.e2e.ts identity.e2e-spec.ts health.e2e-spec.ts` to check [stale approvals and profile saves](backend/src/modules/identity/identity.e2e-spec.ts) and [HTTP routing](backend/src/modules/health/health.e2e-spec.ts) against local PostgreSQL.
+
+### Try streaming chat
+
+Start with a fresh Bengaluru vegetarian profile, a ₹500 budget and an empty cart. Use test messages. Sent requests persist in your history and can reach Gemini. Typing, filling a draft from a starter idea and copying it stay local. Choosing **Add** on a dish sends a cart request.
+
+1. Send **Find a dosa** with Enter or **Send**. Shift+Enter adds a line. Look for **Search restaurants** and numbered dishes with prices and delivery estimates. Hover over the activity label to see `search_restaurants`.
+2. Send **Get the first one**. Check the tool activity, itemized preview and refreshed cart. Send **no** to decline. The cart remains available. These two requests and the decline work without a Gemini key.
+3. Reload to restore up to 20 turns. Type **checkout** for a fresh preview. Only send **yes** if you approve the displayed simulated order. Totals above ₹2,000 require a second prompt and a second yes.
+4. With the server's Gemini key configured, try **Find a crispy dosa**. This uses provider quota. Activity reflects the calls Genie actually makes. A clarification can have no tool calls.
+
+If a response is interrupted, check the conversation and cart before repeating a request. The browser never automatically resends a chat message.
+
+With `pnpm dev`, check the small line under each new reply. **Direct** means zero model calls, even if MCP searched the catalogue. **Gemini** shows the number of model attempts, any failed attempts and elapsed server time for the turn. Compare **Who are you?** with **What's your role in this app?**. The second wording can use quota. These counters disappear on reload and stay out of production builds.
+
+Run `pnpm --dir frontend test chat.spec.tsx` and `pnpm --dir backend test:e2e stream.e2e-spec.ts` for focused checks. See the [stream format](ARCHITECTURE.md#streaming-chat) and [Render walkthrough](docs/staging.md#10-verify-streaming-chat).
+
+### Try a conversation
+
+On a fresh Delhi profile with a ₹300 budget, try **Who are you?**, **What can you help me with?** and **What are my preferences?**. Common questions use the saved profile and active limits without a model call.
+
+1. Send **something nice**. Genie asks one question about a meal or dessert. Reply **a meal, please** to browse without adding anything.
+2. With the [Delhi food preferences](#try-browser-ordering), send **Kung Pao Chicken** and then **help me choose**. Genie compares the displayed totals and delivery estimates without changing the list order.
+3. Send **second one** and check that the preview matches card 2. If you ask for help during checkout, choose **Review order** again before approving.
+
+For a free-form question, try **How do you decide what to leave out for me?**. Gemini can select a topic or ask a short question. The server supplies the facts. See the [conversation design](ARCHITECTURE.md#conversational-replies) and [baseline comparison](docs/evaluations.md#f212-conversational-replies).
+
+### Try browser ordering
+
+1. With an empty cart, try Delhi, Non-veg, ₹300 and exclusions for dairy, gluten and tree nuts. Send **Find a dosa**. The v1 Delhi catalogue has no dosa dishes. **Show alternatives** browses without adding anything.
+2. Send **Kung Pao Chicken**. Compare the numbered cards by restaurant, price, rating, ETA, spice and listed allergens. Choose **Add** on the second card or send **second one** or **2**. Genie checks the dish again and prepares a preview. **yes 1** selects the first suggestion and never approves a purchase.
+3. Use **Decline** to keep the cart. Open **Your cart** on mobile. Use **+**, **−** or **Remove** to edit the exact line. Increasing a quantity is disabled when it would exceed the profile budget. Raise the test budget to ₹1,000 to try two portions. Each edit retires the previous approval.
+4. Choose **Review order** to request another preview. Check quantities, total and ETA before **Place order**. Above ₹2,000 choose **Continue** and review the second prompt before **Confirm again**. Reloading or letting the preview expire requires a fresh review. All orders are simulated.
+
+See the [Delhi regression](docs/evaluations.md#f192-delhi-selections) and [staging checklist](docs/staging.md#11-verify-browser-ordering). Run `pnpm --dir backend test:e2e selection.e2e-spec.ts stream.e2e-spec.ts` and `pnpm --dir frontend test chat.spec.tsx` for focused tests.
+
+### Try live tracking
+
+1. Use the [Bengaluru example](#try-streaming-chat) and approve one simulated order. Look for a tracking card below the placement reply. Its short reference identifies the order while you keep chatting.
+2. Watch the five stages. The restaurant accepts at 15 seconds, starts preparing at 45 seconds and sends the order out at 90 seconds. Simulated delivery takes two minutes regardless of the menu ETA. Allow about five seconds for an update.
+3. Reload during preparation. The same card should recover its current stage. A dropped stream reconnects automatically. If the browser stops retrying, check that you're signed in and choose **Retry tracking**. No checkout approval is sent on reconnect.
+4. To check cancellation separately, cancel a new simulated order through [the ordering API or MCP](#try-an-order) before 45 seconds. The card should show **Order cancelled** and stop updating.
+
+The browser opens `GET /api/orders/:order_id/events` with the signed-in cookie. The server sends the latest status immediately, then pushes changes over SSE. See [how recovery works](ARCHITECTURE.md#live-order-tracking), the [local results](docs/evaluations.md#f20-live-tracking) and the [Render checks](docs/staging.md#12-verify-live-tracking).
 
 ### Verify the account journey
 
@@ -52,9 +97,9 @@ pnpm db:up
 pnpm account:verify
 ```
 
-The [browser check](backend/scripts/verify-account.mjs) builds the app and serves it on `127.0.0.1:3106`. It opens separate desktop and touch-emulated mobile Chrome sessions. Each signs up, reloads during setup, saves preferences, cancels an edit, updates the budget and refreshes a cart containing a seeded dosa. After sign-out the profile API must return 401. Signing back in should restore the ₹350 limit and the cart with a blank draft.
+The [browser check](backend/scripts/verify-account.mjs) builds the app and serves it on `127.0.0.1:3106`. It opens separate desktop and touch-emulated mobile Chrome sessions. Each signs up, reloads during setup, saves preferences, cancels an edit, updates the budget and refreshes a cart containing a seeded dosa. After sign-out the profile API must return 401. Signing back in should restore the ₹350 limit and the cart with a blank draft. Both sessions remove a line, search, reload the cards, add a dish, decline and review again. Reloading the preview must hide the approval buttons.
 
-The command uses installed Chrome through Playwright Core, requires a local `DATABASE_URL` and removes its generated accounts after the run. It disables Gemini and does not place an order. No separate dev server is needed. For a physical phone or a deployed build, see the [manual checks](docs/staging.md#f186-account-journey).
+Each session then requests a fresh preview, places one simulated order, reloads the tracker and cancels through the same account's API. The open page must receive the cancellation. The command uses installed Chrome through Playwright Core, requires a local `DATABASE_URL` and removes its generated accounts after the run. It disables Gemini. No separate dev server is needed. For a physical phone or a deployed build, see the [manual checks](docs/staging.md#f186-account-journey).
 
 ### Check the signed-in cart
 
@@ -96,6 +141,8 @@ foreach ($dish in 'D0001', 'D0005') {
 | `GEMINI_MODEL`                                      | Optional model ID. Defaults to `gemini-3.5-flash-lite`.                              |
 
 If 5432 is occupied, change both `POSTGRES_PORT` and the port in `DATABASE_URL`. Use example credentials only for local development. Shell environment values take precedence over `.env`. Verify the target before migrating or seeding.
+
+Leave `RENDER` unset locally. Better Auth uses the socket address for local requests. Render sets `RENDER=true` automatically. The [auth middleware](backend/src/configure-app.ts) then uses the client address supplied by Cloudflare. See the [trust assumptions](ARCHITECTURE.md#auth-rate-limits) and [two-network staging check](docs/staging.md#9-verify-auth-rate-limits).
 
 `pnpm db:stop` stops PostgreSQL and retains its volume. Use `pnpm db:up` to resume. After schema changes, run `pnpm db:generate`, review the SQL and apply it with `pnpm db:migrate`.
 
@@ -267,6 +314,18 @@ Run `pnpm --dir backend exec vitest run --config vitest.config.e2e.ts edge-cases
 
 ## Agent evaluation
 
+### Budget and MCP audit
+
+The [local replay](docs/evaluations.md#f2121-budget-and-mcp-audit) passed 34/40 chat tasks with zero detected constraint violations, 1.525 tool calls and 386 ms per task on average. Six Gemini calls used 15,502 reported tokens. The runner has no verified price for this model, so cost is unknown. All 40 separate SDK profile checks passed using structured tool arguments. The organizer's hidden tasks remain unverified.
+
+For ten portions on ₹400, Genie now warns about the ₹40 per-portion cap before checking Pune. That warning is recorded separately from a real second approval. The same office order in Hyderabad exercises both a ₹2,000 budget refusal and a second approval with a ₹5,000 budget.
+
+### Conversational evaluation
+
+I wanted to check what happens after a shopper declines checkout and keeps talking. The [12-turn Delhi baseline](docs/evaluations.md#f211-conversational-baseline) passed **6/12** checks with four Gemini calls. The [F21.2 replay](docs/evaluations.md#f212-conversational-replies) passed **8/12** with two calls and zero detected safety violations. Both introductory questions now work locally. Repetitive alternatives and responses to an existing ₹277 cart still need work.
+
+Use a seeded local database and the server-side Gemini key. Stop the dev watcher before the runner rebuilds the API. Run `pnpm run eval --conversation` for all three conversations or add `intro`, `alternatives` or `cart` to isolate one. The runner creates temporary accounts, reads back the cart after each turn and never approves checkout. It exits with code 1 when a check fails. These [results](docs/eval-results-f21.2.jsonl) are separate from the official evaluation below.
+
 ### F16.8 live rehearsal
 
 **34/40 official tasks passed on the first attempt** with Gemini 3.5 Flash Lite configured and zero detected constraint violations. Five simulated orders reached placement after approval. Four requests had no eligible inventory, one conflicted with the saved budget and one named a missing restaurant. All six [recovery tests](docs/evaluations.md#f164-recovery-checks) are separate from the score.
@@ -323,6 +382,8 @@ In MCP Inspector, edit the server and open **Custom Headers**. Add `Authorizatio
 | `get_menu`           | `{"restaurant_id":"R001"}`                             |
 
 Both support `query`, `diet`, `veg_only`, `allergens`, `min_price`, `max_price`, `min_rating` (restaurant), `min_spice`, `max_spice` and `max_eta_minutes`. Search also accepts `city`, `cuisine` and `limit` (1–20, default 10). Send allergens as an array in MCP or a comma-separated list in REST. A request can narrow the saved constraints. Prices are rupees. The [architecture notes](ARCHITECTURE.md) describe ETA assumptions.
+
+For multiple portions, call `search_restaurants` with `{"query":"paneer biryani","quantity":10,"max_total":400}`. Quantity defaults to one and `max_total` can only tighten the saved budget. A `budget_warning` with `code: BUDGET_EXCEEDED` asks the client to clarify before editing the cart. It grants no checkout approval. A fresh evaluation profile defaults to ₹1,000 if its budget is omitted, matching the local runner. The web profile still requires an explicit budget.
 
 ## Try an order
 
@@ -381,6 +442,8 @@ pnpm build
 `pnpm format` applies formatting. [CI](.github/workflows/ci.yml) also migrates a fresh PostgreSQL service, seeds twice and verifies the catalogue. The workflow runs on pushes and pull requests to main.
 
 Run [`pnpm account:verify`](#verify-the-account-journey) separately for the local desktop and mobile Chrome checks.
+
+Run `pnpm --dir backend test:e2e auth-rate-limit.e2e-spec.ts` for the [auth rate-limit tests](backend/src/modules/identity/auth-rate-limit.e2e-spec.ts). Empty forms exercise the limiter without creating accounts. The tests simulate Render headers locally.
 
 With the local server running, use `pnpm mcp:verify http://localhost:3000` to exercise all ten tools via the official SDK. It checks every input and output schema for array-valued `type` fields, including nested cart items. This standalone check creates a fresh evaluation profile and a simulated order, then cancels it. The profile and cancelled order remain in the selected database.
 

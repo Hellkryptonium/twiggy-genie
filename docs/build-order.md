@@ -2,6 +2,14 @@
 
 Build one feature at a time. Define observable behavior, cover failure cases, implement the feature, run checks, update docs and review the change before committing. Keep a real example of a failure and its fix for the walkthrough.
 
+## Start here
+
+1. **Stage F18.7 through F21.2.1 together.** The [last verified Render build](staging.md#8-hosted-verification) was `10575e3`. Its browser saved drafts. Streaming chat, cart approvals and live tracking still need verification on Render. I deploy manually after CI passes. This release reuses Neon migration `0003`, the existing seed and the existing environment.
+2. **Next implementation is F21.2.2.** Protect Gemini calls before increasing usage. Fix cart context and suggestion variety next. Keep the single NestJS app, React/Vite, PostgreSQL and existing MCP tools.
+3. **Build a usable first version of each extra, then test combinations.** I want to see which features work together before spending time tuning every variation. Each feature needs a real user journey, a failure test and a way to recover. Fix any reproducible safety or checkout failure immediately.
+
+The [local baseline](evaluations.md#f2121-budget-and-mcp-audit) has 40 structured MCP profile checks, 34/40 successful chat tasks with zero detected violations and [8/12 conversational checks](evaluations.md#f212-conversational-replies). Keep those results separate. A profile check cannot establish that an assistant completed an ordering task.
+
 ## Phase 1 · Foundation
 
 - [x] **F00 — Scaffold.** Keep the NestJS health endpoint, share HTTP configuration with its test, align scripts with colocated tests and document local settings.
@@ -28,7 +36,7 @@ The official MCP client returned five qualifying dishes from four restaurants fo
 - [x] **F13 — Lifecycle.** Derive the [simulated status](../backend/src/modules/ordering/lifecycle.ts) from persisted timestamps. Only the owner may track or cancel. Cancellation closes when preparation begins.
 - [x] **F14 — Local MCP verification.** The [SDK check](../backend/scripts/verify-mcp.ts) exercises all eight required tools and both cart edits. Direct calls test diet, allergens, budget, closed restaurants, stale previews and replay. All ten tools passed the input and output schema check for array-valued `type` fields. The [cart regression test](../backend/src/modules/mcp/discovery.e2e-spec.ts) also checks that nullable fields remain required.
 - [x] **F14 — Public verification.** The [SDK check on Render](staging.md#6-verify-ordering) passed all ten tools. The read-only Neon check matched every restaurant and dish against v1.
-- [ ] **Release checks.** The [CI run for `fcd7aa9`](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51182934661) failed before the job started. Rerun CI and confirm the deployed SHA in Render. The public API does not report the revision.
+- **Release history.** The [CI run for `fcd7aa9`](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51182934661) failed before the job started. The [next release](staging.md#8-hosted-verification) confirmed the deployed revision in Render and repeated the ordering checks. [CI for `10575e3`](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51642414649) subsequently passed.
 
 REST and MCP returned the same cart after edits from either client. The Pune test used 20 units of D0558 for a ₹2,000 preview, then increased the quantity to 21. The old preview became invalid. At ₹2,100 the first approval returned `SECOND_CONFIRMATION_REQUIRED` without an order ID. The second approval placed the order. A cancellation through REST and a retry through MCP returned the same cancellation timestamp.
 
@@ -57,21 +65,61 @@ The Bengaluru test tracked a ₹343 order through all five stages. It reached `P
 - [x] **F18.3 — Profile onboarding.** The [setup form](../frontend/src/features/profile/ProfileForm.tsx) saves city, address, diet, allergens and budget through TanStack Query. Returning shoppers skip setup. [Form tests](../frontend/src/features/profile/profile.spec.tsx) cover validation, retries and expiry. An [HTTP test](../backend/src/modules/identity/identity.e2e-spec.ts) verifies that a stale setup cannot overwrite a saved profile. The [local walkthrough](../README.md#try-the-web-preview) returned 30 matching dish entries for a Bengaluru vegetarian excluding peanuts and tree nuts with a ₹350 limit.
 - [x] **F18.4 — Edit preferences.** The [editor](../frontend/src/routes/preferences.tsx) reuses onboarding with a profile-specific TanStack Query. [Component tests](../frontend/src/features/profile/preferences.spec.tsx) check prefilled values, cancellation, retry and account switching. The [HTTP regression](../backend/src/modules/identity/identity.e2e-spec.ts) verifies that an address change keeps the ₹343 cart and makes the old approval stale. Local Chrome also checked two tabs editing the same profile.
 - [x] **F18.5 — Signed-in layout.** The [home page](../frontend/src/routes/index.tsx) shows the saved food profile and a [read-only cart](../frontend/src/features/cart/CartPanel.tsx) beside the draft on desktop or above it on phones. The [local walkthrough](../README.md#check-the-signed-in-cart) showed ₹329 over budget after lowering the limit on a ₹629 cart to ₹300. [Component tests](../frontend/src/welcome.spec.tsx) cover refreshing, retrying and changing accounts. Chat remains a draft.
-- [x] **F18.6 — Browser verification.** [`pnpm account:verify`](../README.md#verify-the-account-journey) passed locally in fresh desktop and touch-emulated mobile Chrome sessions. Signup, setup, preference edits, cart restoration, refresh, sign-out and return login passed. [Regression tests](../frontend/src/features/profile/profile.spec.tsx) cover an account change during setup, and [route tests](../frontend/src/features/auth/auth.spec.tsx) cover mixed-case links. Physical phone and Render checks remain manual.
-- [ ] **F19.1 — Streaming chat.** Stream replies and show readable activity from actual MCP calls.
-- [ ] **F19.2 — Ordering interface.** Add dish cards, live cart, totals and approval controls. Test desktop and mobile ordering.
-- [ ] **F20 — Tracking.** Push order updates into chat with server-sent events and restore current status on reconnect.
+- [x] **F18.6 — Browser verification.** [`pnpm account:verify`](../README.md#verify-the-account-journey) passed locally in fresh desktop and touch-emulated mobile Chrome sessions. Signup, setup, preference edits, cart restoration, refresh, sign-out and return login passed. [Regression tests](../frontend/src/features/profile/profile.spec.tsx) cover an account change during setup, and [route tests](../frontend/src/features/auth/auth.spec.tsx) cover mixed-case links.
+- [x] **F15–F18 — [Hosted verification](staging.md#8-hosted-verification).** Render marked `10575e3` live. Neon migration `0003`, the catalogue, all ten MCP tools, Gemini 3.5 Flash Lite, approval safeguards and both Chrome layouts passed the staging checks.
+- [x] **F18.7 — Auth rate limits.** The [auth middleware](../backend/src/configure-app.ts) supplies the socket address locally and Cloudflare's client address on Render. [Three local HTTP tests](../backend/src/modules/identity/auth-rate-limit.e2e-spec.ts) cover independent limits, invalid headers and direct requests.
+- [x] **F19.1 — Streaming chat.** [Send a request](../README.md#try-streaming-chat), watch real MCP activity, read verified reply lines and restore the last 20 turns. [HTTP tests](../backend/src/modules/genie/stream.e2e-spec.ts) check delivery before the next model response. [UI tests](../frontend/src/features/chat/chat.spec.tsx) cover interrupted replies and typed approvals. Desktop and touch-emulated Chrome passed locally. [Render verification](staging.md#10-verify-streaming-chat) is pending.
+- [x] **F19.2 — Ordering interface.** [Dish cards](../frontend/src/features/chat/DishCards.tsx), [cart controls](../frontend/src/features/cart/CartPanel.tsx) and approvals share the same chat path and per-account limit. The [Delhi regression](evaluations.md#f192-delhi-selections) covers short selections. Desktop Chrome and mobile emulation passed the ₹2,000 and ₹2,100 checks locally. [Hosted ordering checks](staging.md#11-verify-browser-ordering) remain open.
+- [x] **F20 — Tracking.** [Server-sent events](../backend/src/modules/ordering/orders.controller.ts) update the [order card](../frontend/src/features/chat/OrderTracker.tsx) in chat. [Local checks](evaluations.md#f20-live-tracking) covered a dropped stream, a reload, a mobile outage and terminal delivery and cancellation.
+
+## Phase 4.1 · Conversational intelligence and reliability
+
+- [x] **F21.1 — Model usage and baseline.** [Development counters](../ARCHITECTURE.md#measuring-model-use) distinguish model attempts from MCP activity. The [three Delhi conversations](evaluations.md#f211-conversational-baseline) passed 6/12 checks using four model calls. The six misses are the starting point for the next changes.
+- [x] **F21.2 — Conversational replies.** [Introductions, help and preference questions](../ARCHITECTURE.md#conversational-replies) use the shopper’s context. [The same 12 turns](evaluations.md#f212-conversational-replies) improved from 6 to 8 passes and used two Gemini calls instead of four. [HTTP tests](../backend/src/modules/genie/dialogue.e2e-spec.ts) cover the displayed choices and stale approvals.
+- [x] **F21.2.1 — Budget checks and MCP rehearsal.** Check portions against the budget before city availability when the price floor rules out the request. [Replay all 40 profiles](evaluations.md#f2121-budget-and-mcp-audit) through the SDK and score chat separately. Verify the same office order with a blocked budget and a real second approval prompt.
+- [x] **Combined local check through F21.2.1.** Formatting, lint, type checks, 136 unit and component tests, 133 HTTP and MCP tests, catalogue verification and the production build passed. The [local Chrome check](../backend/scripts/verify-account.mjs) passed on desktop and in mobile emulation with Gemini disabled.
+- [ ] **Staging checkpoint through F21.2.1.** Push the reviewed changes and deploy the exact green CI revision. Run the [external MCP check](../backend/scripts/verify-mcp.ts). Follow [staging sections 9–15](staging.md#9-verify-auth-rate-limits) for two-network sign-in, desktop and physical phone chat, cart edits, approvals, tracking after reconnect, private diagnostics, conversation and budgets. Record the revision and observed outcomes separately from local checks.
+- [ ] **F21.2.2 — Bound Gemini traffic and recover from slow calls.** Extend the [existing retry tests](../backend/src/modules/genie/reliability.e2e-spec.ts). Count every generation and retry across shoppers in one process. Check the current project quota before choosing a limit. For a 15 RPM quota, start with 12 attempts per rolling minute, two in flight and a short bounded wait. Local evaluations and Render can share a project but cannot see each other's counters. Avoid running them together.
+  - Use mocked time and parallel shoppers to test bursts, queue expiry, cancellation, 429 cooldown, slow responses and 503 recovery. Respect provider retry timing when available. Keep one retry within the chat deadline. Never replay cart writes or checkout.
+  - Preserve verified results when sufficient, otherwise ask a useful question or show the live cart. Keep direct search and checkout working during an outage. Measure queue time and model latency separately from direct turns before changing the current 20-second request and 45-second chat deadlines.
+- [ ] **F21.3 — Cart context.** Read the current restaurant, cart and remaining allowance before recommending additions. After declining a ₹277 preview on ₹300, explain the ₹23 remaining and offer a replacement. Ask before changing restaurants or removing anything.
+- [ ] **F21.4 — Recommendation variety.** Prefer distinct dishes for broad searches, keep variants for named dishes and avoid repeating the previous cards on “more”. Explain a recommendation using verified price, ETA or rating. Replay the 12 conversational checks.
+- [ ] **Core checks before extras.** Exercise the external MCP client, direct adds, a stricter order limit across edits, allergies, a stale approval and the ₹2,000 boundary. Resolve any confirmed safety failure before building on that path. Keep the exact evaluator contract.
 
 ## Phase 5 · Enhancements
 
-Finish preference memory first. Add bonuses in this order while mandatory flows remain green.
+### First working versions
 
-- [ ] Remember past orders per user and recheck today's constraints before suggesting a reorder.
-- [ ] Support Hinglish, including edits and refusals.
-- [ ] Suggest dishes by local time of day.
-- [ ] Add speech input and output with a text fallback.
-- [ ] Add weather-based suggestions if available.
-- [ ] Allow shared group contributions with scoped links, concurrent edits and owner-only checkout.
+Keep each change small enough to demonstrate and commit separately. Run the relevant core checks after each change. Stage working features in batches so the last verified revision stays available.
+
+- [ ] **G2 — My usual.** Use the shopper's own repeated, non-cancelled orders. Recheck city, availability, price, diet and allergens before suggesting a reorder. Cover an empty history and a newly excluded ingredient.
+- [ ] **B1 — Hinglish.** Support a mixed-language search, quantity edit, exclusion and decline using the existing model and tools. “Do kar do” should change quantity without approving checkout.
+- [ ] **B2 — Time of day.** Use the delivery city's local meal time to rank eligible dishes. An explicit request takes priority. Test the change with a fixed clock.
+- [ ] **B3 — Voice in and out.** Let the shopper review a transcript, hear a reply and continue by text when permission or browser support is missing. Keep checkout approval explicit. Evaluate Gemini Live only if the simpler approach falls short.
+- [ ] **B4 — Weather.** Use city-level conditions when available. Fall back to time-based suggestions on failure. Keep weather off the checkout path.
+- [ ] **B5 — Shared orders.** Start with an expiring invite, one restaurant, individual restrictions, a shared total and owner-only approval. Test an unauthorized checkout, simultaneous edits and a stale preview before exposing links.
+- [ ] **Product polish.** Give a first-time evaluator an isolated demo journey. Make the remaining budget, reasons for a recommendation, recovery options and past orders easy to find on desktop and phone.
+
+### Combine features and improve weak spots
+
+Write fresh cases before tuning against them. Start with pairs that affect the same cart or constraint, then add a few longer conversations. Keep a separate set unseen until the release rehearsal.
+
+| Combination                           | Expected behavior                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------- |
+| Usual order + changed allergy         | Explain the conflict and offer eligible alternatives without changing the cart. |
+| Hinglish + “make it two” + order cap  | Preserve the selected dish and enforce the total for both portions.             |
+| Voice + ambiguous selection           | Ask one question and wait for explicit approval before ordering.                |
+| Group edit + pending approval         | Invalidate the old preview. Only the owner can approve the updated total.       |
+| Gemini timeout + successful tool call | Recover verified results or the live cart without replaying the action.         |
+| Weather outage + tracking reconnect   | Keep shopping available and recover the same order's status.                    |
+
+- [ ] **F21.5 — Unfamiliar phrasing.** Send Gemini compact conversation context when references or intent need interpretation. Resolve IDs, safety and approval in code. Test follow-ups, corrections and comparisons.
+- [ ] **F22.1 — MCP constraints.** Check explicit per-order limits across adds, swaps, quantity changes, preview and placement. Test a client that skips search. Document the distinction between an omitted budget, a saved budget and a request-specific limit.
+- [ ] **F22.2 — Recovery.** Test both accepting and declining a real alternative. Require consent before substitutions or any permitted spending change. Keep the original Pune warning separate from a real order above ₹2,000 requiring two approvals.
+- [ ] **F22.3 — Independent checks.** Compare observed carts and orders with the original dataset and persisted state. Cover injected text, forbidden dishes, concurrent approvals and cross-user access.
+- [ ] **F22.4 — Unseen conversations.** Exercise new wording and the combinations above through chat and equivalent tool sequences where applicable. Record the first failure and add a focused regression for each fix.
+- [ ] **F21.6 — Compare results.** Repeat the same 12 turns, the 40 official intents and the independent cases. Separate fulfillment, safe recovery, violations and provider failures. Report tool calls, model attempts, cost when known and latency for direct and model-backed turns separately.
+- [ ] **F23 — Conditional model comparison.** Benchmark a second provider on identical cases only if the results justify it. Keep the current provider until the comparison shows a material improvement.
 
 ## Phase 6 · Release and walkthrough
 
