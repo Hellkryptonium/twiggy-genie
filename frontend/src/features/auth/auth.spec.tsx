@@ -14,6 +14,7 @@ function mockAccount(signedIn = false) {
   const fetch = vi.fn(async (path: string, options: RequestInit) => {
     if (path === '/api/health') return Response.json({ status: 'ok' });
     if (path === '/api/cart') return Response.json(emptyCart);
+    if (path === '/api/genie/history') return Response.json({ turns: [] });
     if (path === '/api/auth/get-session')
       return Response.json(state.signedIn ? state.shopper : null);
     if (path === '/api/profile')

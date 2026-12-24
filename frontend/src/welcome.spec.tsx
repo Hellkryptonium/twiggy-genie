@@ -19,6 +19,8 @@ function signedIn(
     if (url === '/api/profile')
       return Promise.resolve(Response.json(savedProfile));
     if (url === '/api/cart') return cart();
+    if (url === '/api/genie/history')
+      return Promise.resolve(Response.json({ turns: [] }));
     return health();
   });
 }
@@ -47,7 +49,9 @@ it('checks the API and lets a visitor edit and copy a suggestion without sending
   expect(await navigator.clipboard.readText()).toBe(
     'Show me something spicy under ₹300. No peanuts.',
   );
-  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(fetch.mock.calls.some(([url]) => url === '/api/genie/chat')).toBe(
+    false,
+  );
 });
 
 it('keeps the draft when health returns HTML and a retry succeeds', async () => {
@@ -138,12 +142,13 @@ it('keeps the editor usable when the cart fails and retries only the cart', asyn
   await user.click(retry);
   await screen.findByText('Your cart is empty');
   expect(screen.getByDisplayValue('Idli')).toBeTruthy();
-  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(fetch).toHaveBeenCalledTimes(6);
 });
 
 it('rechecks a changed cookie and discards the first shopper’s cart and draft', async () => {
   let switched = false;
   vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    if (url === '/api/genie/history') return Response.json({ turns: [] });
     if (url === '/api/auth/get-session')
       return Response.json(
         switched ? { ...shopper, user: { id: 'two', name: 'Ravi' } } : shopper,

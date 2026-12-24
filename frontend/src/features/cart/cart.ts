@@ -2,6 +2,7 @@ import { queryOptions } from '@tanstack/react-query';
 import { sessionQuery } from '../auth/session';
 
 export type Cart = {
+  restaurant_id?: string | null;
   restaurant_name: string | null;
   items: {
     dish_id: string;

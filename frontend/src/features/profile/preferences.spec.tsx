@@ -37,6 +37,7 @@ function setup() {
   vi.stubGlobal('fetch', async (url: string, request: RequestInit) => {
     if (url === '/api/health') return Response.json({ status: 'ok' });
     if (url === '/api/cart') return Response.json(emptyCart);
+    if (url === '/api/genie/history') return Response.json({ turns: [] });
     if (url === '/api/auth/get-session') return Response.json(state.shopper);
     if (url !== '/api/profile') throw new Error('Unexpected request');
     if (request.method === 'PUT') return save(request);

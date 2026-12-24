@@ -1,19 +1,33 @@
-import { useQuery } from '@tanstack/react-query';
+import type { UseQueryResult } from '@tanstack/react-query';
 import {
   ChevronDown,
   Clock3,
+  Minus,
+  Plus,
+  Trash2,
   RefreshCw,
   ShoppingBag,
   ShoppingBasket,
 } from 'lucide-react';
 import { useState } from 'react';
-import { cartQuery, type Cart } from './cart';
+import { Button } from '../../components/ui/Button';
+import type { Cart } from './cart';
 
 const price = (amount: number) => '₹' + amount.toLocaleString('en-IN');
 
-export function CartPanel({ profileId }: { profileId: string }) {
+type Actions = {
+  disabled: boolean;
+  reviewing: boolean;
+  onSend: (message: string) => void;
+};
+
+export function CartPanel({
+  query,
+  reviewing,
+  disabled,
+  onSend,
+}: Actions & { query: UseQueryResult<Cart> }) {
   const [expanded, setExpanded] = useState(false);
-  const query = useQuery(cartQuery(profileId));
   const cart = query.isSuccess ? query.data : null;
   const count = cart?.items.reduce((sum, item) => sum + item.quantity, 0);
   const blocked = cart && cart.items.length > 0 && !cart.checkout_ready;
@@ -80,13 +94,28 @@ export function CartPanel({ profileId }: { profileId: string }) {
         </p>
       )}
       <div id="cart-details" className={expanded ? '' : 'hidden lg:block'}>
-        {cart && <CartContents cart={cart} />}
+        {cart && (
+          <CartContents
+            cart={cart}
+            reviewing={reviewing}
+            disabled={disabled || query.isFetching}
+            onSend={(message) => {
+              if (message === 'checkout') setExpanded(false);
+              onSend(message);
+            }}
+          />
+        )}
       </div>
     </section>
   );
 }
 
-function CartContents({ cart }: { cart: Cart }) {
+function CartContents({
+  cart,
+  disabled,
+  reviewing,
+  onSend,
+}: Actions & { cart: Cart }) {
   if (!cart.items.length)
     return (
       <div className="flex flex-col items-center gap-2 border-t border-dashed border-sand py-7 text-center text-sm text-coffee/75">
@@ -112,7 +141,51 @@ function CartContents({ cart }: { cart: Cart }) {
               <span>
                 {item.quantity} × {item.name}
               </span>
-              <span className="font-medium">{price(item.subtotal)}</span>
+              <span className="shrink-0 whitespace-nowrap font-medium">
+                {price(item.subtotal)}
+              </span>
+            </div>
+            <div className="mt-2 flex items-center justify-between">
+              <div className="flex items-center rounded-full border border-sand bg-cream font-semibold">
+                <button
+                  type="button"
+                  className="grid size-10 place-items-center text-terracotta disabled:opacity-40"
+                  aria-label={'Decrease ' + item.name}
+                  disabled={disabled || item.quantity <= 1}
+                  onClick={() =>
+                    onSend(`Set ${item.dish_id} to ${item.quantity - 1}`)
+                  }
+                >
+                  <Minus size={16} />
+                </button>
+                <span className="min-w-5 text-center">{item.quantity}</span>
+                <button
+                  type="button"
+                  className="grid size-10 place-items-center text-terracotta disabled:opacity-40"
+                  aria-label={'Increase ' + item.name}
+                  disabled={
+                    disabled ||
+                    !!item.restriction ||
+                    item.quantity >= 99 ||
+                    cart.total + item.subtotal / item.quantity > cart.budget
+                  }
+                  onClick={() =>
+                    onSend(`Set ${item.dish_id} to ${item.quantity + 1}`)
+                  }
+                >
+                  <Plus size={16} />
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={disabled}
+                aria-label={'Remove ' + item.name}
+                onClick={() => onSend('Remove ' + item.dish_id)}
+                className="inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold text-terracotta disabled:opacity-50"
+              >
+                <Trash2 size={15} />
+                Remove
+              </button>
             </div>
             {item.restriction && (
               <p className="mt-1 text-terracotta">
@@ -126,10 +199,25 @@ function CartContents({ cart }: { cart: Cart }) {
         Total <span>{price(cart.total)}</span>
       </p>
       {cart.checkout_ready ? (
-        <p className="mt-2 flex items-center gap-2 text-leaf">
-          <Clock3 size={16} aria-hidden /> Estimated delivery in{' '}
-          {cart.eta_minutes} min
-        </p>
+        <>
+          <p className="mt-2 flex items-center gap-2 text-leaf">
+            <Clock3 size={16} aria-hidden /> Estimated delivery in{' '}
+            {cart.eta_minutes} min
+          </p>
+          {reviewing ? (
+            <p className="mt-3 font-semibold text-terracotta">
+              Awaiting your approval in chat
+            </p>
+          ) : (
+            <Button
+              className="mt-4 w-full"
+              disabled={disabled}
+              onClick={() => onSend('checkout')}
+            >
+              Review order
+            </Button>
+          )}
+        </>
       ) : (
         <p className="mt-2 font-semibold text-terracotta">
           {cart.total > cart.budget
