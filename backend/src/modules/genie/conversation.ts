@@ -7,6 +7,7 @@ import type { Choice, Constraints, Offer } from './request.js';
 import type { Question } from './follow-up.js';
 
 export type Context = {
+  trace?: { name: string; ok: boolean }[];
   constraints: Constraints;
   choices: Choice[];
   question?: Question;
@@ -57,7 +58,7 @@ export class Conversation {
       orderId: result.order_id,
       context:
         result.status === 'PLACED' || result.status === 'RESET'
-          ? { constraints: {}, choices: [] }
+          ? { constraints: {}, choices: [], trace: context.trace }
           : context,
     });
   }
@@ -83,6 +84,11 @@ export class Conversation {
     return {
       turns: turns.map(({ context, ...row }) => ({
         ...row,
+        trace: context.trace ?? [],
+        can_browse:
+          context.offerAlternatives === true ||
+          (!!context.offerAlternatives &&
+            'quantity' in context.offerAlternatives),
         dishes: row.status === 'MATCHES' ? context.choices : [],
       })),
       constraints: turns.at(-1)?.context.constraints ?? {},

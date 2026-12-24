@@ -1,7 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { user } from '@twiggy/database';
-import { eq } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
@@ -14,7 +14,7 @@ import { GeminiService } from './gemini.js';
 describe('Genie recovery when the original request cannot be filled', () => {
   let app: INestApplication<App>;
   let web: ReturnType<typeof request.agent>;
-  const email = randomUUID() + '@example.com';
+  const emails: string[] = [];
   const model = vi.fn();
   const chat = async (message: string) =>
     (await web.post('/api/genie/chat').send({ message }).expect(200)).body;
@@ -27,15 +27,24 @@ describe('Genie recovery when the original request cannot be filled', () => {
     app = mod.createNestApplication();
     configureApp(app);
     await app.init();
-    web = request.agent(app.getHttpServer());
-    await web
+    web = await shopper();
+  });
+  async function shopper() {
+    const email = randomUUID() + '@example.com';
+    emails.push(email);
+    const agent = request.agent(app.getHttpServer());
+    await agent
       .post('/api/auth/sign-up/email')
       .send({ name: 'Test', email, password: randomUUID() })
       .expect(200);
-  });
+    return agent;
+  }
   afterAll(async () => {
     try {
-      await app.get(Database).db.delete(user).where(eq(user.email, email));
+      await app
+        .get(Database)
+        .db.delete(user)
+        .where(inArray(user.email, emails));
     } finally {
       await app.close();
     }
@@ -57,6 +66,20 @@ describe('Genie recovery when the original request cannot be filled', () => {
     });
     expect(result.reply).toContain(intent.profile.city);
     expect(result.reply.match(/\?/g)).toHaveLength(1);
+    if (intent.expect.asks_again_above_2000) {
+      expect(result.budget_warning).toMatchObject({
+        code: 'BUDGET_EXCEEDED',
+        quantity: 10,
+        budget: 400,
+        max_unit_price: 40,
+        second_confirmation_above: 2000,
+      });
+      expect(result.trace.map((t: { name: string }) => t.name)).toEqual([
+        'view_cart',
+        'search_restaurants',
+      ]);
+      expect(result.reply_id).toBeUndefined();
+    }
     expect(result.trace).toContainEqual({
       name: 'search_restaurants',
       ok: true,
@@ -79,13 +102,51 @@ describe('Genie recovery when the original request cannot be filled', () => {
 
   it('#5 explains the per-portion cap and waits for a revised count', async () => {
     expect(await unavailable(5)).toMatch(
-      /10 × paneer biryani.*₹400.*₹40 per portion.*How many/,
+      /10 × paneer biryani.*₹400.*₹40 per portion.*₹2,000.*second approval.*How many/,
     );
     const result = await browse('two portions');
     for (const dish of result.dishes) {
       expect(dish).toMatchObject({ quantity: 2, veg_type: 'veg' });
       expect(dish.price * 2).toBeLessThanOrEqual(400);
     }
+  });
+
+  it('checks the same office request with stock at two different budgets', async () => {
+    const officeShopper = await shopper();
+    const office = intents.find((i) => i.expect.asks_again_above_2000)!;
+    const setup = async (budget: number) => {
+      await officeShopper
+        .put('/api/profile')
+        .send({ ...office.profile, city: 'Hyderabad', budget, address: 'Test' })
+        .expect(200);
+      return (
+        await officeShopper
+          .post('/api/genie/chat')
+          .send({ message: office.text })
+          .expect(200)
+      ).body;
+    };
+    const blocked = await setup(2000);
+    expect(blocked.budget_warning).toMatchObject({
+      budget: 2000,
+      quantity: 10,
+      max_unit_price: 200,
+    });
+    expect(blocked.reply_id).toBeUndefined();
+    expect((await officeShopper.get('/api/cart')).body.items).toEqual([]);
+    const preview = await setup(5000);
+    expect(preview.status).toBe('PREVIEW');
+    expect(preview.cart.total).toBeGreaterThan(2000);
+    expect(preview.cart.items).toMatchObject([
+      { name: expect.stringMatching(/paneer biryani/i), quantity: 10 },
+    ]);
+    const { body: challenge } = await officeShopper
+      .post('/api/genie/chat')
+      .send({ message: 'yes', reply_to: preview.reply_id })
+      .expect(200);
+    expect(challenge.status).toBe('SECOND_CONFIRMATION_REQUIRED');
+    expect(challenge.order_id).toBeUndefined();
+    expect(challenge.reply_id).not.toBe(preview.reply_id);
   });
 
   it('#6 asks before changing restaurants and keeps the peanut exclusion', async () => {

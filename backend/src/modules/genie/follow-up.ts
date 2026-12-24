@@ -49,7 +49,7 @@ function parse(
     /^(?:add|get(?: me)?|order|take|i'll take|i want) (.+?)(?: to (?:my |the )?cart)?$/.exec(
       text,
     );
-  if (pick && reference.test(pick[1]))
+  if (pick && (reference.test(pick[1]) || /^d\d{4}$/.test(pick[1])))
     return context.question && !/^(?:add|order)\b/.test(text)
       ? { ...context.question, label: pick[1] }
       : { action: { kind: 'add' }, label: pick[1] };
@@ -83,6 +83,11 @@ function parse(
     )
   )
     return { ...context.question, label: text };
+  // A number answers an outstanding question first. Otherwise it selects
+  // from the displayed list, never from a fresh model ranking.
+  const selection = text.replace(/^yes,? /, '').replace(/^option /, '');
+  if (reference.test(selection) && !/^(?:this|that|it)$/.test(selection))
+    return { action: { kind: 'add' }, label: selection };
 }
 
 type FollowUp =
@@ -115,6 +120,10 @@ export async function followUp(
         options.map((o, i) => `${i + 1}. ${o.name} (${o.id})`).join(', '),
     );
   };
+  if (action.kind === 'add' && !context.choices.length)
+    return ask(
+      'There are no current suggestions. Which dish should I look for?',
+    );
   const current = await call('view_cart');
   if (!current)
     return { status: 'BLOCKED', reply: 'I couldn’t load your cart.' };
@@ -122,11 +131,7 @@ export async function followUp(
   const lines = cart.items.map((i) => ({ ...i, id: i.dish_id }));
   const options = action.kind === 'add' ? context.choices : lines;
   if (!options.length)
-    return ask(
-      action.kind === 'add'
-        ? 'Which dish would you like me to look up?'
-        : 'Which dish would you like to add to your empty cart?',
-    );
+    return ask('Which dish would you like to add to your empty cart?');
   if (ids && !source && ids.some((id) => !options.some((o) => o.id === id)))
     return ask('The options changed. Which dish do you mean?');
   const candidates =
@@ -134,6 +139,10 @@ export async function followUp(
   const matches = source
     ? lines.filter((o) => o.id === source)
     : select(candidates, label);
+  if (/^d\d{4}$/i.test(label) && !matches.length)
+    return ask(
+      'That dish is no longer listed. Please check the latest options.',
+    );
   if (matches.length !== 1)
     return source
       ? unavailable()

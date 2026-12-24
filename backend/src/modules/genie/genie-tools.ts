@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Request } from 'express';
@@ -21,6 +21,9 @@ export class GenieTools {
     fitsRequest?: (cart: Cart) => boolean,
   ) {
     const { profile, sessionId } = await this.identity.webContext(req);
+    const expected = req.headers['x-profile-id'];
+    if (expected !== undefined && expected !== profile.id)
+      throw new ConflictException('Active profile changed');
     const server = this.servers.create(profile, fitsRequest);
     const client = new Client({ name: 'twiggy-genie', version: '0.2.0' });
     const [local, remote] = InMemoryTransport.createLinkedPair();

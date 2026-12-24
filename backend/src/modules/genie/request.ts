@@ -12,7 +12,7 @@ export type Choice = RestaurantResult['dishes'][number] & {
 
 // A vague adjective alone gives no usable search filter.
 export function needsClarification(message: string) {
-  return /^(?:(?:please|find|suggest|order|show|get|me|i|want|a|some|something|anything|food|meal|nice|good|tasty|delicious|yummy|to|eat)\b[\s.!?]*)+$/i.test(
+  return /^(?:(?:please|find|suggest|order|show|get|give|me|i|want|a|some|something|anything|food|meal|nice|good|tasty|delicious|yummy|to|eat)\b[\s.!?]*)+$/i.test(
     message,
   );
 }
@@ -140,8 +140,11 @@ export function directSearch(message: string, limits: Constraints) {
     text = text.slice(0, exclusion.index);
   }
   if (
-    limits.diet &&
-    /^(?:jain|veg|vegetarian) (?:food|meal|breakfast|lunch|dinner)$/.test(text)
+    /^(?:full )?meal$/.test(text) ||
+    (limits.diet &&
+      /^(?:jain|veg|vegetarian) (?:food|meal|breakfast|lunch|dinner)$/.test(
+        text,
+      ))
   )
     return { meal: true };
   const cuisine = cuisinePattern.exec(text);
@@ -149,6 +152,15 @@ export function directSearch(message: string, limits: Constraints) {
     return { cuisine: cuisine[1] };
   const dish = dishPattern.exec(text);
   if (dish && text === dish[0]) return { dish: dish[1] };
+  if (text === message.toLowerCase() && menuAllergens.has(text))
+    return { dish: text };
+}
+
+// Require both permission to choose and an explicit cart action.
+export function pickForCart(message: string) {
+  return /^(?:please |just )?(?:(?:give me|choose|pick) anything and (?:put|add) it (?:in|to) (?:my|the) cart|add anything to (?:my|the) cart)[.!]?$/i.test(
+    message,
+  );
 }
 
 // Older conversations stored true for a simple yes/no offer.
@@ -201,9 +213,12 @@ export type Constraints = {
 
 // The thread may narrow the saved profile, never relax it.
 export function requestLimits(message: string, previous: Constraints = {}) {
+  const normalized = message
+    .replace(/\bhalf an hour\b/gi, '30 minutes')
+    .replace(/₹\s*(\d[\d,]*)\s*max(?:imum)?\b/gi, 'at most ₹$1');
   const price =
     /\b(under|below|less than|within|up to|at most|budget(?: of)?)\s*₹?\s*([\d,]+)\b(?!\s*min)/i.exec(
-      message,
+      normalized,
     );
   const max = Math.min(
     previous.max ?? Infinity,
@@ -212,7 +227,7 @@ export function requestLimits(message: string, previous: Constraints = {}) {
           Number(/under|below|less than/i.test(price[1]))
       : Infinity,
   );
-  const eta = /\b(within|in|under|less than)\s*(\d+)\s*min/i.exec(message);
+  const eta = /\b(within|in|under|less than)\s*(\d+)\s*min/i.exec(normalized);
   const diet =
     previous.diet === 'jain' || /\bjain\b/i.test(message)
       ? 'jain'
@@ -221,26 +236,32 @@ export function requestLimits(message: string, previous: Constraints = {}) {
           )
         ? 'veg'
         : previous.diet;
-  const excluded = new Set(
-    Array.from(
-      message.matchAll(
-        /\b(peanuts?|groundnuts?|tree[ _]nuts?|dairy|milk|eggs?|soy|soya|gluten|shellfish)\b/gi,
-      ),
-    )
-      .filter(
-        (m) =>
-          /(?:\bno\b|without|avoid|allerg(?:ic|y|ies)|exclude|intolerant to|can(?:not|['’]t) (?:have|eat))[^.,;]{0,40}$/i.test(
-            message.slice(0, m.index),
-          ) ||
-          (/\bkeep\s+$/i.test(message.slice(0, m.index)) &&
-            /^\s+out\b/i.test(message.slice(m.index + m[0].length))) ||
-          /^(?:[- ]free| allerg(?:y|ies)| intolerance)\b/i.test(
-            message.slice(m.index + m[0].length),
-          ),
-      )
-      .map((m) => normalizeAllergen(m[0])),
-  );
-  for (const allergen of previous.excluded ?? []) excluded.add(allergen);
+  const excluded = new Set(previous.excluded ?? []);
+  let lastExclusion: number | undefined;
+  for (const match of message.matchAll(
+    /\b(peanuts?|groundnuts?|tree[ _]nuts?|dairy|milk|eggs?|soy|soya|gluten|shellfish)\b/gi,
+  )) {
+    const before = message.slice(0, match.index);
+    const end = match.index + match[0].length;
+    const after = message.slice(end);
+    // Only carry a negative through an uninterrupted list of allergens.
+    const inList =
+      lastExclusion !== undefined &&
+      /^\s*(?:,\s*(?:(?:or|and)\s+)?|(?:or|and)\s+)$/i.test(
+        message.slice(lastExclusion, match.index),
+      );
+    if (
+      inList ||
+      /(?:\bno\b|without|avoid|leave out|steer clear of|allerg(?:ic|y|ies)|exclude|intolerant to|can(?:not|['’]t) (?:have|eat))[^.,;]{0,40}$/i.test(
+        before,
+      ) ||
+      (/\bkeep\s+$/i.test(before) && /^\s+out\b/i.test(after)) ||
+      /^(?:[- ]free| allerg(?:y|ies)| intolerance)\b/i.test(after)
+    ) {
+      excluded.add(normalizeAllergen(match[0]));
+      lastExclusion = end;
+    }
+  }
   const safe = (d: Pick<Choice, 'allergens' | 'veg_type' | 'jain_friendly'>) =>
     (!diet || permitsDiet(diet, d)) &&
     !d.allergens.some((a) => excluded.has(a));

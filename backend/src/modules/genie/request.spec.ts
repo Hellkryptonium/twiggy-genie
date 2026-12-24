@@ -223,6 +223,30 @@ describe('Constraints for one Genie turn', () => {
     expect(requestLimits('in 20 minutes').accepts(dish)).toBe(false);
     expect(requestLimits('under ₹2,000').accepts(dish)).toBe(true);
   });
+  it('keeps combined limits through a follow-up when the wording changes', () => {
+    const order = requestLimits(
+      'Something spicy and vegetarian, ₹300 max, leave out peanuts, soy or dairy, here in half an hour',
+    );
+    expect(order.constraints).toEqual({
+      diet: 'veg',
+      max: 300,
+      maxEta: 30,
+      spicy: true,
+      excluded: ['peanut', 'soy', 'dairy'],
+    });
+    const next = requestLimits('Show more', order.constraints);
+    expect(next.accepts(dish)).toBe(true);
+    expect(next.accepts({ ...dish, allergens: ['soy'] })).toBe(false);
+    expect(next.accepts({ ...dish, price: 301 })).toBe(false);
+    expect(
+      requestLimits('Jain lunch, keep it below ₹350 and steer clear of gluten')
+        .constraints,
+    ).toMatchObject({ diet: 'jain', max: 349, excluded: ['gluten'] });
+    expect(
+      requestLimits('No peanuts, I would like an egg dish').constraints
+        .excluded,
+    ).toEqual(['peanut']);
+  });
   it('checks extra dietary exclusions even if the model omits the filter', () => {
     const first = requestLimits('Keep tree nuts out of my lunch');
     expect(first.constraints.excluded).toEqual(['tree_nut']);
