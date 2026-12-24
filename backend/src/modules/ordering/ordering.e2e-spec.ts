@@ -19,7 +19,7 @@ describe('Ordering over HTTP', () => {
     }).compile();
     app = module.createNestApplication();
     configureApp(app);
-    await app.init();
+    await app.listen(0, '127.0.0.1');
     db = app.get(Database).db;
   });
   afterAll(async () => {
@@ -48,6 +48,14 @@ describe('Ordering over HTTP', () => {
       auth(api.post('/api/' + path)).send(input);
     return {
       post,
+      events: async (id: string, lastId?: string) =>
+        fetch((await app.getUrl()) + '/api/orders/' + id + '/events', {
+          headers: {
+            Authorization: 'Bearer ' + body.token,
+            ...(lastId && { 'Last-Event-ID': lastId }),
+          },
+          signal: AbortSignal.timeout(10000),
+        }),
       preview: () => post('orders/preview'),
       track: (id: string) => auth(api.get('/api/orders/' + id)),
       cancel: (id: string) => post('orders/' + id + '/cancel'),
@@ -254,6 +262,57 @@ describe('Ordering over HTTP', () => {
       status: 'CANCELLED',
       can_cancel: false,
     });
+  });
+
+  it('rejects anonymous and foreign streams before opening SSE', async () => {
+    const a = await shopper(),
+      b = await shopper();
+    await a.add('D0001');
+    const id = (await a.place((await a.preview()).body.confirmation_id)).body
+      .order_id;
+    await request(app.getHttpServer())
+      .get('/api/orders/' + id + '/events')
+      .expect(401);
+    expect((await b.events(id)).status).toBe(404);
+    expect((await a.events('bad-id')).status).toBe(400);
+  });
+
+  it('pushes cancellation without a second request and ends the stream', async () => {
+    const a = await shopper();
+    await a.add('D0001');
+    const order_id = (await a.place((await a.preview()).body.confirmation_id))
+      .body.order_id;
+    const stream = await a.events(order_id);
+    expect(stream.headers.get('content-type')).toContain('text/event-stream');
+    expect(stream.headers.get('cache-control')).toContain('no-store');
+    expect(stream.headers.get('x-accel-buffering')).toBe('no');
+    await a.cancel(order_id).expect(200);
+    const frames = (await stream.text())
+      .split('\n')
+      .filter((line) => line.startsWith('data:'));
+    expect(frames.map((line) => JSON.parse(line.slice(5)))).toEqual([
+      { order_id, status: 'PLACED' },
+      { order_id, status: 'CANCELLED' },
+    ]);
+  }, 15000);
+
+  it('recovers the current database stage on reconnect and closes after delivery', async () => {
+    const a = await shopper();
+    await a.add('D0001');
+    const id = (await a.place((await a.preview()).body.confirmation_id)).body
+      .order_id;
+    const first = await a.events(id);
+    await first.body!.cancel();
+    await db
+      .update(orders)
+      .set({ placedAt: sql`now() - interval '3 minutes'` })
+      .where(eq(orders.id, id));
+    const resumed = await a.events(id, '1');
+    const text = await resumed.text();
+    expect(text).toContain('DELIVERED');
+    expect(text).not.toMatch(
+      /PLACED|ACCEPTED|PREPARING|OUT_FOR_DELIVERY|cart|address/,
+    );
   });
 
   it('derives lifecycle from persisted timestamps and rejects late cancellation', async () => {

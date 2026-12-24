@@ -7,8 +7,19 @@ import {
   Body,
   Get,
   Param,
+  Sse,
 } from '@nestjs/common';
 import type { Request } from 'express';
+import {
+  catchError,
+  concat,
+  EMPTY,
+  exhaustMap,
+  interval,
+  map,
+  of,
+  takeWhile,
+} from 'rxjs';
 import { IdentityService } from '../identity/identity.service.js';
 import { parseInput } from '../identity/profile.js';
 import { noInput, placeInput, orderInput } from './contracts.js';
@@ -42,6 +53,31 @@ export class OrdersController {
     return this.orders.track(
       (await this.identity.profile(req)).id,
       parseInput(orderInput, params).order_id,
+    );
+  }
+
+  @Sse(':order_id/events')
+  async events(@Req() req: Request, @Param() params: unknown) {
+    // Fail unauthorized or foreign requests before committing SSE headers.
+    // A reconnect always starts with a fresh snapshot, even with Last-Event-ID.
+    const first = await this.track(req, params);
+    const updates = interval(5000).pipe(
+      exhaustMap(() => this.track(req, params)),
+      // End the stream on session expiry or a failed read. EventSource
+      // reconnects through the same authentication and ownership checks.
+      catchError(() => EMPTY),
+    );
+    let previous: string | undefined;
+    return concat(of(first), updates).pipe(
+      takeWhile(
+        ({ status }) => status !== 'DELIVERED' && status !== 'CANCELLED',
+        true,
+      ),
+      map(({ order_id, status }) => {
+        if (status === previous) return { comment: 'keep-alive' };
+        previous = status;
+        return { data: { order_id, status } };
+      }),
     );
   }
 
