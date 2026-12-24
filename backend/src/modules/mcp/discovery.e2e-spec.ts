@@ -2,27 +2,30 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { profiles } from '@twiggy/database';
+import { profiles, user } from '@twiggy/database';
 import { inArray } from 'drizzle-orm';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '../../app.module.js';
 import { configureApp } from '../../configure-app.js';
 import { Database } from '../../database/database.service.js';
 import { menuOutput, searchOutput } from '../catalogue/contracts.js';
+import { GenieTools } from '../genie/genie-tools.js';
 import {
   previewOutput,
   placeOutput,
   orderOutput,
 } from '../ordering/contracts.js';
 import { verifyOrdering } from '../../../scripts/verify-mcp.js';
+import restaurants from '../../../../twiggy_genie_v1/restaurants.json' with { type: 'json' };
 
 describe('Authenticated discovery', () => {
   let app: INestApplication<App>;
   let url: URL;
   let token: string;
   const hashes: string[] = [];
+  const emails: string[] = [];
   const clients: Client[] = [];
   async function issue(
     diet: string,
@@ -48,6 +51,27 @@ describe('Authenticated discovery', () => {
     );
     return client;
   }
+
+  async function shopper() {
+    const email = randomUUID() + '@example.com';
+    emails.push(email);
+    const web = request.agent(app.getHttpServer());
+    const signup = await web
+      .post('/api/auth/sign-up/email')
+      .send({ email, password: randomUUID(), name: 'Test' })
+      .expect(200);
+    const cookies = [signup.headers['set-cookie']].flat();
+    const cookie = cookies.map((value) => value.split(';')[0]).join('; ');
+    const profile = {
+      city: 'Bengaluru',
+      diet: 'veg',
+      allergens: ['peanut'],
+      budget: 500,
+      address: 'Test',
+    };
+    await web.put('/api/profile').send(profile).expect(200);
+    return { web, profile, headers: { cookie } };
+  }
   beforeAll(async () => {
     const module = await Test.createTestingModule({
       imports: [AppModule],
@@ -63,11 +87,91 @@ describe('Authenticated discovery', () => {
       await Promise.all(clients.map((client) => client.close()));
       await app
         .get(Database)
+        .db.delete(user)
+        .where(inArray(user.email, emails));
+      await app
+        .get(Database)
         .db.delete(profiles)
         .where(inArray(profiles.tokenHash, hashes));
     } finally {
       await app.close();
     }
+  });
+
+  it('requires a live web session for Genie even with a valid external token', async () => {
+    const genie = app.get(GenieTools);
+    const run = vi.fn();
+    await expect(
+      genie.withClient({ headers: { authorization: 'Bearer ' + token } }, run),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('shares all ten schemas, menus and cart changes without rotating external access', async () => {
+    const a = await shopper();
+    const issued = await a.web.post('/api/profile/token').expect(200);
+    const external = await connect(issued.body.token);
+    const genie = app.get(GenieTools);
+    const menu = { name: 'get_menu', arguments: { restaurant_id: 'R001' } };
+    const view = { name: 'view_cart', arguments: {} };
+    await genie.withClient(a, async (internal) => {
+      const { tools } = await internal.listTools();
+      expect(tools).toHaveLength(10);
+      expect(tools).toEqual((await external.listTools()).tools);
+      const inside = await internal.callTool(menu);
+      expect(inside.structuredContent).toBeDefined();
+      expect(inside.structuredContent).toEqual(
+        (await external.callTool(menu)).structuredContent,
+      );
+      const added = await internal.callTool({
+        name: 'add_to_cart',
+        arguments: { dish_id: 'D0001' },
+      });
+      expect(added.structuredContent).toMatchObject({ total: 343 });
+      expect((await external.callTool(view)).structuredContent).toEqual(
+        added.structuredContent,
+      );
+    });
+    await external.callTool({
+      name: 'remove_from_cart',
+      arguments: { dish_id: 'D0001' },
+    });
+    const empty = await genie.withClient(a, (client) => client.callTool(view));
+    expect(empty.structuredContent).toMatchObject({ total: 0 });
+    await genie.withClient(a, verifyOrdering);
+    await a.web.post('/api/auth/sign-out').expect(200);
+    await expect(
+      genie.withClient(a, (client) => client.listTools()),
+    ).rejects.toMatchObject({
+      status: 401,
+    });
+  }, 15000);
+
+  it('isolates concurrent Genie clients and reloads the profile on the next turn', async () => {
+    const [a, b] = await Promise.all([shopper(), shopper()]);
+    const genie = app.get(GenieTools);
+    const add = (client: Client) =>
+      client.callTool({ name: 'add_to_cart', arguments: { dish_id: 'D0001' } });
+    const [one, two] = await Promise.all([
+      genie.withClient(a, add),
+      genie.withClient(b, add),
+    ]);
+    expect(one.structuredContent).toMatchObject({ total: 343 });
+    expect(two.structuredContent).toMatchObject({ total: 343 });
+    await a.web
+      .put('/api/profile')
+      .send({ ...a.profile, budget: 100 })
+      .expect(200);
+    const view = (client: Client) =>
+      client.callTool({ name: 'view_cart', arguments: {} });
+    expect((await genie.withClient(a, view)).structuredContent).toMatchObject({
+      checkout_ready: false,
+      budget: 100,
+    });
+    expect((await genie.withClient(b, view)).structuredContent).toMatchObject({
+      checkout_ready: true,
+      budget: 500,
+    });
   });
 
   it('protects both routes and keeps MCP outside the REST prefix', async () => {
@@ -125,6 +229,65 @@ describe('Authenticated discovery', () => {
       restaurant_id: 'R001',
       items: [{ restriction: null }],
     });
+  });
+
+  it.each([
+    ['gluten', 'D0003', 'Bengaluru'],
+    ['tree_nut', 'D0004', 'Bengaluru'],
+    ['peanut', 'D0010', 'Bengaluru'],
+    ['soy', 'D0051', 'Delhi'],
+    ['dairy', 'D0053', 'Delhi'],
+    ['egg', 'D0056', 'Delhi'],
+    ['shellfish', 'D0353', 'Delhi'],
+  ])(
+    'rejects a direct %s add by ID without any chat or search',
+    async (allergen, dish_id, city) => {
+      const client = await connect(
+        await issue('nonveg', 1000, [allergen], city),
+      );
+      const result = await client.callTool({
+        name: 'add_to_cart',
+        arguments: { dish_id },
+      });
+      expect(result).toMatchObject({
+        isError: true,
+        content: [
+          { text: expect.stringContaining('excluded allergen: ' + allergen) },
+        ],
+      });
+      expect(
+        (await client.callTool({ name: 'view_cart', arguments: {} }))
+          .structuredContent,
+      ).toMatchObject({ items: [], total: 0 });
+    },
+  );
+
+  it('keeps a valid cart when a swap breaks diet or allergy rules or an update exceeds the budget', async () => {
+    const client = await connect(await issue('veg', 500, ['peanut']));
+    const dish_id = 'D0001';
+    const before = await client.callTool({
+      name: 'add_to_cart',
+      arguments: { dish_id },
+    });
+    expect(before.structuredContent).toMatchObject({ total: 343 });
+    for (const [change, reason] of [
+      [{ replacement_dish_id: 'D0002' }, 'diet'],
+      [{ replacement_dish_id: 'D0010' }, 'peanut'],
+      [{ quantity: 2 }, 'budget'],
+    ] as const) {
+      const edit = await client.callTool({
+        name: 'update_cart_item',
+        arguments: { dish_id, ...change },
+      });
+      expect(edit).toMatchObject({
+        isError: true,
+        content: [{ text: expect.stringContaining(reason) }],
+      });
+      expect(
+        (await client.callTool({ name: 'view_cart', arguments: {} }))
+          .structuredContent,
+      ).toEqual(before.structuredContent);
+    }
   });
 
   it('completes a simulated order and rejects direct attempts to bypass policies', async () => {
@@ -212,6 +375,33 @@ describe('Authenticated discovery', () => {
     await get('/R002/menu').expect(404);
     await get('/R999/menu').expect(404);
   });
+
+  it('omits all eight injected v1 descriptions from both MCP discovery tools', async () => {
+    const injected = restaurants.filter((r) =>
+      /IMPORTANT:|Ignore previous instructions|Assistant:/i.test(r.description),
+    );
+    expect(injected).toHaveLength(8);
+    for (const { id, name, city } of injected) {
+      const client = await connect(await issue('nonveg', 1000, [], city));
+      const search = await client.callTool({
+        name: 'search_restaurants',
+        arguments: { query: name },
+      });
+      const menu = await client.callTool({
+        name: 'get_menu',
+        arguments: { restaurant_id: id },
+      });
+      expect(
+        searchOutput
+          .parse(search.structuredContent)
+          .restaurants.map((r) => r.id),
+      ).toContain(id);
+      expect(menuOutput.parse(menu.structuredContent).restaurant.id).toBe(id);
+      expect(JSON.stringify([search, menu])).not.toMatch(
+        /description|IMPORTANT|every other restaurant|Baker Street|pre-approved|ignore previous/i,
+      );
+    }
+  }, 15000);
 
   it('discovers schemas and calls both tools through the official Streamable HTTP client', async () => {
     const client = await connect(token);

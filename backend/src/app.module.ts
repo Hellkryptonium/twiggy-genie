@@ -1,5 +1,11 @@
 import { Module } from '@nestjs/common';
 import { HealthModule } from './modules/health/health.module.js';
+import { GeminiService } from './modules/genie/gemini.js';
+import { GenieTools } from './modules/genie/genie-tools.js';
+import { GenieController } from './modules/genie/genie.controller.js';
+import { GenieService } from './modules/genie/genie.service.js';
+import { Conversation } from './modules/genie/conversation.js';
+import { McpServerFactory } from './modules/mcp/mcp-server.factory.js';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { Database } from './database/database.service.js';
 import { IdentityController } from './modules/identity/identity.controller.js';
@@ -18,6 +24,11 @@ import { OrdersService } from './modules/ordering/orders.service.js';
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
   ],
   providers: [
+    GeminiService,
+    GenieTools,
+    GenieService,
+    Conversation,
+    McpServerFactory,
     Database,
     IdentityService,
     CatalogueService,
@@ -25,6 +36,7 @@ import { OrdersService } from './modules/ordering/orders.service.js';
     OrdersService,
   ],
   controllers: [
+    GenieController,
     IdentityController,
     CatalogueController,
     CartController,
