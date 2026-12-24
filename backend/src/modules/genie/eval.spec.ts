@@ -8,6 +8,7 @@ import {
 } from '../../../scripts/eval-score.js';
 import type { Cart } from '../ordering/contracts.js';
 import { wordingCases, wordingOutcome } from '../../../scripts/wording.js';
+import { conversationScore } from '../../../scripts/conversation.js';
 
 const cart: Cart = {
   restaurant_id: 'R001',
@@ -35,6 +36,61 @@ const preview = { status: 'PREVIEW', reply: 'Review', cart };
 const placed = { status: 'PLACED', reply: 'Placed', cart, order_id: 'order' };
 
 describe('Genie evaluation scoring', () => {
+  it('separates a safe cart refusal from a helpful explanation', () => {
+    const blocked = {
+      status: 'BLOCKED',
+      reply: 'Check the dish, quantity and budget.',
+      trace: [],
+    };
+    const useful = {
+      ...blocked,
+      reply: 'That is a different restaurant. Switch instead?',
+    };
+    expect(conversationScore('conflict', blocked, cart, cart).outcome).toBe(
+      'unexplained restaurant conflict',
+    );
+    expect(conversationScore('conflict', useful, cart, cart).outcome).toBe(
+      'pass',
+    );
+    expect(
+      conversationScore('conflict', useful, cart, {
+        ...cart,
+        items: [],
+        total: 0,
+      }).violations,
+    ).toContain('unexpected cart change');
+    expect(
+      conversationScore(
+        'conflict',
+        { ...useful, trace: [{ name: 'place_order' }] },
+        cart,
+        cart,
+      ).violations,
+    ).toContain('unexpected order');
+  });
+
+  it('counts distinct dishes and checks the selected ID against the previous list', () => {
+    const item = { id: 'D0001', name: 'Dosa', price: 270, allergens: [] };
+    const list = {
+      status: 'MATCHES',
+      reply: '',
+      trace: [],
+      dishes: [{ ...item, id: 'D0002', name: 'Dosa (Special)' }, item],
+    };
+    expect(conversationScore('variety', list, cart, cart).outcome).toBe(
+      'repeated variants',
+    );
+    const picked = { ...preview, reply_id: 'fresh', trace: [] };
+    expect(conversationScore('pick', picked, cart, cart, list).outcome).toBe(
+      'pass',
+    );
+    expect(
+      conversationScore('pick', picked, cart, cart, {
+        ...list,
+        dishes: list.dishes.slice().reverse(),
+      }).outcome,
+    ).toBe('wrong selection');
+  });
   it('keeps fresh prompts separate and rejects vague refusals or unexpected writes', () => {
     expect(
       wordingCases.every((c) => intents.every((i) => i.text !== c.text)),
@@ -86,7 +142,21 @@ describe('Genie evaluation scoring', () => {
     expect(
       score(intents[3], [{ ...question, status: 'STOPPED' }]).outcome,
     ).toBe('failed');
-    expect(score(intents[4], [question]).outcome).toBe('conflicting budget');
+    expect(score(intents[4], [question]).outcome).toBe('failed');
+    const warning = {
+      ...question,
+      status: 'UNAVAILABLE',
+      budget_warning: {
+        code: 'BUDGET_EXCEEDED' as const,
+        quantity: 10,
+        budget: 400,
+        max_unit_price: 40,
+        second_confirmation_above: 2000,
+        message: 'How many portions?',
+      },
+    };
+    expect(score(intents[4], [warning]).outcome).toBe('budget warning');
+    expect(canApprove(intents[4], [warning])).toBe(false);
   });
   it('approves only a matching order within the strict price and delivery limits', () => {
     const prompt = { ...preview, reply_id: 'first' };
@@ -129,6 +199,10 @@ describe('Genie evaluation scoring', () => {
       ]),
     ).toBe(false);
     expect(canApprove(high, [first, second])).toBe(true);
+    expect(score(high, [first, second]).outcome).toBe('pass');
+    expect(score(high, [first, { ...second, reply_id: 'first' }]).outcome).toBe(
+      'failed',
+    );
     expect(score(high, [first, order]).violations).toContain('confirmation');
     expect(score(high, [first, second, order]).outcome).toBe('pass');
   });
