@@ -8,7 +8,7 @@ Food ordering through MCP-compatible assistants and a dedicated web agent for In
 
 [Genie chat through the API](#try-genie-chat) remembers suggestions and constraints, recognizes short quantity requests and asks before broadening an unsuccessful search. Checkout waits for a separate approval. See the [40-intent evaluation](#agent-evaluation).
 
-The [last hosted checkpoint](docs/staging.md#8-hosted-verification) covers `3e526b5` through F21.2.1. The [Phase 4.1 release checks](docs/staging.md#20-phase-41-release) for queue progress, cart replacements and search variety are pending on Render. Check [live health](https://twiggy-genie-0e0k.onrender.com/api/health) or use `https://twiggy-genie-0e0k.onrender.com` as the base URL in [Try discovery](#try-discovery).
+The [Phase 4.1 staging check](docs/staging.md#20-phase-41-release) passed for the web app, all ten MCP tools and a live Gemini search. The served assets matched the local build for `abca733`. Check [live health](https://twiggy-genie-0e0k.onrender.com/api/health) or use `https://twiggy-genie-0e0k.onrender.com` as the base URL in [Try discovery](#try-discovery).
 
 ## Run locally
 
@@ -74,7 +74,7 @@ For a free-form question, try **How do you decide what to leave out for me?**. G
 
 1. With an empty cart, try Delhi, Non-veg, ₹300 and exclusions for dairy, gluten and tree nuts. Send **Find a dosa**. The v1 Delhi catalogue has no dosa dishes. **Show alternatives** browses without adding anything.
 2. Send **Kung Pao Chicken**. Compare the numbered cards by restaurant, price, rating, ETA, spice and listed allergens. Choose **Add** on the second card or send **second one** or **2**. Genie checks the dish again and prepares a preview. **yes 1** selects the first suggestion and never approves a purchase.
-3. Use **Decline** to keep the cart. Open **Your cart** on mobile. Use **+**, **−** or **Remove** to edit the exact line. Increasing a quantity is disabled when it would exceed the profile budget. Raise the test budget to ₹1,000 to try two portions. Each edit retires the previous approval.
+3. Use **Decline** to keep the cart. In the Delhi example, the ₹277 preview leaves ₹23. Choosing **Replace item** swaps the original line for a ₹184 special and asks you to review the new total. Open **Your cart** on mobile. Use **+**, **−** or **Remove** to edit the exact line. Increasing a quantity is disabled when it would exceed the profile budget. Raise the test budget to ₹1,000 to try two portions. Each edit retires the previous approval.
 4. Choose **Review order** to request another preview. Check quantities, total and ETA before **Place order**. Above ₹2,000 choose **Continue** and review the second prompt before **Confirm again**. Reloading or letting the preview expire requires a fresh review. All orders are simulated.
 
 See the [Delhi regression](docs/evaluations.md#f192-delhi-selections) and [staging checklist](docs/staging.md#11-verify-browser-ordering). Run `pnpm --dir backend test:e2e selection.e2e-spec.ts stream.e2e-spec.ts` and `pnpm --dir frontend test chat.spec.tsx` for focused tests.
@@ -289,7 +289,7 @@ A minute limit now queues the request and shows a countdown. A busy worker shows
 - A Gemini 429 pauses model starts for 15 seconds. A transient failure can retry one generation per turn. A full queue, prolonged outage or repeated rejection can still end the turn. If MCP already found eligible dishes, Genie can show them without changing the cart.
 - The signed-in chat has its own 20-turn limit. The browser waits once for a marked pre-execution 429 with a valid `Retry-After`. An approval is never automatically resubmitted. Review the current cart before approving again.
 - A stream can start with HTTP 200 and end in an error. Match the displayed reference to `requestId` in the server logs. The warning captures a safe category, provider status when available, timings and tool names. Keep keys and raw provider responses private.
-- Try **something non veg** with the Delhi profile and a ₹300 limit. This direct search returns only dishes tagged non-veg. To verify Gemini separately, try **Find a crispy dosa** and inspect the JSON chat response's `usage` array.
+- Try **something non veg** with the Delhi profile and a ₹300 limit. This direct search returns only dishes tagged non-veg. With the three [Delhi exclusions](#try-browser-ordering), all three distinct dish names appear on the first page. Try **meal** and **more** for a broader selection, or **Kung Pao Chicken** to compare variants. To verify Gemini separately, try **Find a crispy dosa** and inspect the JSON chat response's `usage` array.
 
 See [failure handling](ARCHITECTURE.md#bounding-free-plan-gemini-traffic) and the [local verification](docs/evaluations.md#phase-41-release-checks).
 

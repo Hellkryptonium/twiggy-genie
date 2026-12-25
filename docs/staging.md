@@ -213,15 +213,17 @@ On 25 December 2026 I manually deployed `3e526b5`. I had supplied the wrong Gemi
 
 Separate hosted checks on that revision matched the web assets and exercised all ten tools. A Pune request for ten portions on ₹400 returned a ₹40 unit cap and an empty cart. An old approval failed after an edit. A ₹2,000 preview took one approval while ₹2,100 and ₹3,430 each asked again. The order stream showed PLACED and ACCEPTED. The staging database retains synthetic test accounts, evaluation identities and simulated orders from these checks. The earlier generic 503 on a model-backed request did not explain the key problem in the browser. The next release adds a reference for cases like this.
 
+The [Phase 4.1 verification](#20-phase-41-release) below supersedes that checkpoint for chat, browser ordering, MCP and live tracking.
+
 ### Open release checks
 
-- Better Auth previously logged a shared per-path rate limit on Render as well as on loopback. F18.7 addresses this locally. I consider the hosted checkpoint complete on `3e526b5`; individual two-network outcomes were not transcribed separately here.
+- Hosted sign-in and sign-out passed on one network. Better Auth isolation between different public addresses still needs [the two-network check](#9-verify-auth-rate-limits). The chat countdown tests a separate signed-in account limit.
 - [GitHub Actions run 3](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51642414649) initially stopped before verification because of a billing restriction. GitHub later reported success for `10575e3`. [CI for `3e526b5`](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51676333253) also passed.
 - Repeat the journey on a physical phone. The `10575e3` web preview kept messages as drafts. Chat and approval checks used the API.
 
 ## 9. Verify auth rate limits
 
-F18.7 requires a manual Render deploy. No migration, reseed or new environment value is needed. Render sets `RENDER=true`. The [auth middleware](../backend/src/configure-app.ts) assumes the public service receives a single `CF-Connecting-IP` controlled by Cloudflare. The public response confirmed Cloudflare was in the path. Only a check after deployment can show whether the app gets a usable address.
+The hosted version includes F18.7. It uses the existing migration and seed. Render sets `RENDER=true`. The [auth middleware](../backend/src/configure-app.ts) assumes the public service receives a single `CF-Connecting-IP` controlled by Cloudflare. The public response confirmed Cloudflare was in the path. Only a check after deployment can show whether the app gets a usable address.
 
 1. Confirm the deployed revision in Render. Use two clients with different public addresses, for example a laptop on Wi-Fi and a phone on mobile data. Two tabs on one network can share a limit.
 2. During a quiet period, open [sign-in](https://twiggy-genie-0e0k.onrender.com/login) on the phone and prepare a valid test login. Leave the form ready to submit. Wait at least ten seconds after any prior sign-in attempts.
@@ -314,13 +316,22 @@ The local pre-F21.4 check needs no hosted deployment or live Gemini call.
 ## 19. Verify F21.4 recommendation variety
 
 1. Search for a broad meal or cuisine. Expect distinct base dishes rather than multiple variants of the same dish. A named dish search should retain variants as separate cards.
-2. Send **more** after a list. Expect cards not shown previously and no category switch away from the original meal or cuisine scope.
+2. Send **more** after a list. Expect fresh cards within the original scope when distinct choices remain. If the result is empty, compare distinct base names with the [Delhi finding](evaluations.md#phase-41-on-render).
 3. Compare a displayed list. Each explanation should use the verified price, ETA or rating instead of an invented value.
 4. Ask for a recommendation while the cart contains ₹277 under ₹300. Expect ₹23 remaining, same-restaurant replacement guidance and no cart mutation. Run the 12-turn conversation replay locally if Gemini access is enabled. No deployment or live provider call is part of this checkpoint.
 
 ## 20. Phase 4.1 release
 
-The [local checks](evaluations.md#phase-41-release-checks) are complete. Hosted verification is pending. No migration, seed or required environment change follows `3e526b5`.
+I pushed the reviewed changes and deployed manually on 25 December 2026. [GitHub Actions run 5](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51825143244) passed for `abca733`. The public health endpoint returned `{"status":"ok"}`. The JavaScript, CSS and cloche SVG matched that revision's local production build byte for byte. The public endpoint does not expose the backend commit SHA. This check used the served files and the new API behavior. No migration, reseed or required environment change followed `3e526b5`.
+
+### Hosted results
+
+- Anonymous access to profile, history, chat and MCP returned 401. The official MCP client exercised all eight required tools and both cart edits. [Live model and ordering results](evaluations.md#phase-41-on-render) cover a separate Gemini request, the chat limit, the Delhi swap and the ₹2,000 boundary.
+- A hosted adaptation of the [account journey](../backend/scripts/verify-account.mjs) passed in desktop Chrome at 1366 × 768 and touch emulation at 390 × 844. It covered sign-up, onboarding, preference edits, sign-out, sign-in, restored cart and history, dish cards, decline, invalidated approval after reload and fresh checkout. Both runs checked for horizontal overflow and uncaught page errors.
+- Desktop tracking recovered the placed order after a reload, showed acceptance and preparation, recovered again during preparation, then reached out for delivery and delivered. The mobile run recovered live tracking after a reload and received the cancellation update. Each journey recorded one placement.
+- The tests used synthetic data. Test identities, histories, carts and simulated order records remain in staging. The local account verifier still targets Docker. Physical phone use, two independent networks, a forced network outage and production log inspection were outside this check.
+
+### Repeat the release checks
 
 1. Push the reviewed changes and check the final `git rev-parse HEAD` against the successful [CI run](https://github.com/Hellkryptonium/twiggy-genie/actions). Select that revision for a manual deploy in Render. Keep the existing Gemini key and model on one instance. The optional `GEMINI_REQUESTS_PER_MINUTE` defaults to 12.
 2. Wait for Render to report the same revision as live. Run the following from the repository root. The MCP check creates a disposable identity, places a simulated order and cancels it. Its staging records remain in Neon.
@@ -331,6 +342,6 @@ Invoke-RestMethod "$base/api/health"
 pnpm mcp:verify $base
 ```
 
-3. Use a fresh Delhi non-veg shopper with a ₹300 budget who avoids dairy, gluten and tree nuts. Try **something non veg**, then **more**. Check diet tags and compare the new IDs with the previous cards. Follow [the cart check](#17-verify-cart-context) for the ₹277 preview. Declining it must leave the cart intact until a replacement is explicitly selected.
+3. Use a fresh Delhi non-veg shopper with a ₹300 budget who avoids dairy, gluten and tree nuts. Try **something non veg**, then **more**. Check the three eligible dish names and the exhausted list. Use **meal** then **more** to compare two sets of distinct cards. Follow [the cart check](#17-verify-cart-context) for the ₹277 preview. Declining it must leave the cart intact until a replacement is explicitly selected.
 4. Verify one real generation separately. Follow [Try Genie chat](../README.md#try-genie-chat) through the PowerShell function definition with the hosted base URL, then inspect `(Send-TwiggyChat 'Find a crispy dosa').usage`. Look for a model call without an error. Direct chat commands and the MCP smoke test can pass with no provider access.
 5. If a stream reports a failure, match the browser reference to `requestId` in Render logs. Check the category, provider status when present, queue and provider durations, attempt count and retry decision. Record sanitized results with the revision. Test saturation with the [local suite](../backend/src/modules/genie/gemini.spec.ts) to preserve hosted quota. Keep physical phone checks separate from local emulation.

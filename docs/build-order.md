@@ -4,8 +4,8 @@ Build one feature at a time. Define observable behavior, cover failure cases, im
 
 ## Start here
 
-1. **Phase 4.1 is complete locally.** I deployed `3e526b5` through F21.2.1 and verified live chat after correcting the Render key. [Staging history](staging.md#8-hosted-verification) separates that deployment from later work.
-2. **Next, push and manually deploy the reviewed Phase 4.1 changes.** Confirm CI on that revision and follow [the release checks](staging.md#20-phase-41-release). No migration, reseed or required environment change. Record the actual hosted results before moving to G2 preference memory.
+1. **Phase 4.1 is verified on staging.** I deployed manually. [CI for `abca733`](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51825143244) passed. The [Render checks](staging.md#20-phase-41-release) covered live Gemini, the external MCP client, desktop and mobile emulation, checkout and order tracking.
+2. **Next is Phase 5, G2 — My usual.** Start with repeated orders for the signed-in shopper. Cover empty history, cancellation and an allergy change. Keep each suggestion subject to current menu checks and explicit checkout approval.
 3. **Build a usable first version of each extra, then test combinations.** I want to see which features work together before spending time tuning every variation. Each feature needs a real user journey, a failure test and a way to recover. Fix any reproducible safety or checkout failure immediately.
 
 The [earlier local baseline](evaluations.md#f2121-budget-and-mcp-audit) has 40 structured MCP profile checks, 34/40 successful chat tasks with zero detected violations and [8/12 conversational checks](evaluations.md#f212-conversational-replies). Keep those results separate. A profile check cannot establish that an assistant completed an ordering task.
@@ -88,7 +88,7 @@ The Bengaluru test tracked a ₹343 order through all five stages. It reached `P
 - [x] **Combined local check through F21.4.** Formatting, lint, workspace type checking, 141 unit/component tests, 134 HTTP/MCP tests and the production build passed. The focused recommendation suites passed 9/9 across direct search and dialogue; the live 12-turn replay passed 12/12 with zero Gemini calls.
 - [x] **Core checks before extras.** The [external SDK tests](../backend/src/modules/mcp/discovery.e2e-spec.ts) cover the 40 profiles, direct restricted adds, the ₹2,000 boundary, tool schemas and stale approvals. The [Genie edit test](../backend/src/modules/genie/follow-up.e2e-spec.ts) holds a stricter chat budget across edits. A search-only cap in an external client remains a separate F22.1 concern.
 - [x] **Phase 4.1 review.** The final local checks passed 148 unit and component tests and 137 HTTP and MCP tests. [The replay](evaluations.md#phase-41-release-checks) passed 12/12. A minute wait resumed on the same HTTP stream. The browser shows the reason, countdown when known and a support reference for a failed stream. A replacement card now offers an explicit swap. The Delhi non-veg request filters dishes before ranking.
-- [ ] **Hosted Phase 4.1 check.** Verify the pushed revision on Render, including the external MCP check and a real Gemini turn. Keep physical phone and two-network results separate from browser emulation.
+- [x] **Hosted Phase 4.1 check.** [The live run](evaluations.md#phase-41-on-render) verified all ten tools and a real Gemini search. A 60-second chat limit resumed once with one saved answer. A separate Delhi swap changed ₹277 to ₹184 only after selection. Physical phone and two-network checks remain open.
 
 ## Phase 5 · Enhancements
 
@@ -102,7 +102,7 @@ Keep each change small enough to demonstrate and commit separately. Run the rele
 - [ ] **B3 — Voice in and out.** Let the shopper review a transcript, hear a reply and continue by text when permission or browser support is missing. Keep checkout approval explicit. Evaluate Gemini Live only if the simpler approach falls short.
 - [ ] **B4 — Weather.** Use city-level conditions when available. Fall back to time-based suggestions on failure. Keep weather off the checkout path.
 - [ ] **B5 — Shared orders.** Start with an expiring invite, one restaurant, individual restrictions, a shared total and owner-only approval. Test an unauthorized checkout, simultaneous edits and a stale preview before exposing links.
-- [ ] **Product polish.** Give a first-time evaluator an isolated demo journey. Make the remaining budget, reasons for a recommendation, recovery options and past orders easy to find on desktop and phone.
+- [ ] **Product polish.** Give a first-time evaluator an isolated demo journey. Make the remaining budget, reasons for a recommendation, recovery options and past orders easy to find on desktop and phone. When “more” runs out of distinct names, offer eligible variants or other restaurants without silently changing filters. See the [Delhi result](evaluations.md#phase-41-on-render).
 
 ### Combine features and improve weak spots
 

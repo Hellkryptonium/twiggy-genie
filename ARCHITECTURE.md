@@ -272,6 +272,8 @@ The [chat loop](backend/src/modules/genie/genie.service.ts) can retry one failed
 
 The independent 20-turn account guard returns HTTP 429 before starting a chat. The [browser](frontend/src/features/chat/chat.ts) waits for a valid `Retry-After` of up to 60 seconds and sends the message once more only with the guard's `X-Chat-Rejected: before-turn` marker and no bound checkout reply. A rejected approval needs a fresh preview. A network interruption or an error after streaming starts never triggers a new POST.
 
+The [Render check](docs/evaluations.md#phase-41-on-render) exercised the account guard independently of Gemini. The browser received a pre-execution 429 and showed the countdown. A separate model-backed request returned per-generation usage. Testing these paths separately matters because a healthy MCP search can succeed with no model access.
+
 ### Measuring model use
 
 I wanted to know when Genie spends a model call and what the shopper gets from it. In the [Delhi baseline](docs/evaluations.md#f211-conversational-baseline), “who are you” made one Gemini request. The [chat loop](backend/src/modules/genie/genie.service.ts) used its generic clarification when the model returned without a tool call. Increasing quota alone would leave that behavior in place.
@@ -358,6 +360,8 @@ Switching restaurants or removing an item requires a clarified shopper choice. I
 ### Recommendation variety
 
 Broad searches dedupe dish variants by base name, while explicitly named dish searches retain variants. “More” filters the previous displayed IDs and reuses the previous direct-search scope, so a meal request does not turn into dessert suggestions. Recommendation text comes from verified catalogue fields and includes price, ETA and rating. For an occupied cart, a suggested replacement must fit after crediting the original line. The browser shows the proposed swap and its reason. An explicit selection checks the current menu again before editing. A non-veg profile can eat vegetarian dishes. An explicit “something non veg” sets the optional `nonveg_only` search filter before ranking, intersecting it with the saved profile and exclusions. The [12-turn local replay](docs/evaluations.md) passed 12/12 with zero violations and zero model calls.
+
+In the [Delhi staging check](docs/evaluations.md#phase-41-on-render), the filtered MCP response had 18 listings across eight restaurants, covering three base names. Grouping by name meant the first three cards covered every group. “More” reported no additional dishes even though other sizes and restaurants were available. A named search still shows variants. The next improvement is to offer those variants when the distinct names run out, while keeping the same diet, allergens and budget.
 
 ### What counts as approval
 
