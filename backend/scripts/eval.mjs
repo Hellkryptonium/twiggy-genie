@@ -7,7 +7,7 @@ import request from 'supertest';
 import { AppModule } from '../dist/app.module.js';
 import { configureApp } from '../dist/configure-app.js';
 import { Database } from '../dist/database/database.service.js';
-import { geminiModel } from '../dist/modules/genie/gemini.js';
+import { geminiModel, isGeminiCode } from '../dist/modules/genie/gemini.js';
 import intents from '../../twiggy_genie_v1/intents.json' with { type: 'json' };
 import { canApprove, score, modelMetrics, summarize } from './eval-score.ts';
 import { wordingCases, wordingOutcome } from './wording.ts';
@@ -127,13 +127,7 @@ async function run(app, intent) {
         .post('/api/genie/chat')
         .send({ message, reply_to });
       if (status !== 200) {
-        if (
-          [
-            'GEMINI_RATE_LIMITED',
-            'GEMINI_TIMEOUT',
-            'GEMINI_UNAVAILABLE',
-          ].includes(body.code)
-        ) {
+        if (isGeminiCode(body.code)) {
           providerFailure = body.code;
           turns.push(body);
         }

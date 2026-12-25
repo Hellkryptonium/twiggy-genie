@@ -47,12 +47,179 @@ describe('Gemini', () => {
     expect(result).toMatchObject({
       model,
       text: 'READY',
+      queueMs: expect.any(Number),
       inputTokens: 8,
       outputTokens: 1,
       thinkingTokens: 2,
       totalTokens: 11,
     });
     expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(result.queueMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('shares a two-request concurrency limit and starts queued work when a slot opens', async () => {
+    const pending: ((response: Response) => void)[] = [];
+    request.mockImplementation(
+      () => new Promise((resolve) => pending.push(resolve)),
+    );
+    const service = new GeminiService();
+    const first = service.generate('first');
+    const second = service.generate('second');
+    const third = service.generate('third');
+    const response = () =>
+      Response.json({
+        candidates: [{ content: { parts: [{ text: 'READY' }] } }],
+      });
+
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(pending).toHaveLength(2);
+    pending[0](response());
+    await first;
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+    pending[1](response());
+    pending[2](response());
+    await Promise.all([second, third]);
+  });
+
+  it('rejects work beyond the bounded queue without contacting the provider', async () => {
+    const pending: ((response: Response) => void)[] = [];
+    request.mockImplementation(
+      () => new Promise((resolve) => pending.push(resolve)),
+    );
+    const service = new GeminiService();
+    const response = () =>
+      Response.json({
+        candidates: [{ content: { parts: [{ text: 'READY' }] } }],
+      });
+    const active = [service.generate('first'), service.generate('second')];
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+    const controllers = Array.from({ length: 9 }, () => new AbortController());
+    const queued = controllers.map((controller, index) =>
+      service
+        .turn(
+          [{ role: 'user', parts: [{ text: String(index) }] }],
+          [],
+          undefined,
+          controller.signal,
+        )
+        .then(
+          () => new Error('Expected request to be limited'),
+          (error: unknown) => error,
+        ),
+    );
+
+    expect(await queued[8]).toMatchObject({ code: 'GEMINI_QUEUE_FULL' });
+    expect(request).toHaveBeenCalledTimes(2);
+    controllers
+      .slice(0, 8)
+      .forEach((controller) =>
+        controller.abort(new DOMException('aborted', 'AbortError')),
+      );
+    expect(await Promise.all(queued.slice(0, 8))).toMatchObject(
+      Array(8).fill({ code: 'GEMINI_TIMEOUT' }),
+    );
+    pending[0](response());
+    pending[1](response());
+    await Promise.all(active);
+  });
+
+  it('wakes the next shopper at the rolling minute boundary without another request', async () => {
+    vi.stubEnv('GEMINI_REQUESTS_PER_MINUTE', '1');
+    vi.useFakeTimers();
+    request.mockImplementation(async () =>
+      Response.json({
+        candidates: [{ content: { parts: [{ text: 'READY' }] } }],
+      }),
+    );
+    const service = new GeminiService();
+    const state = vi.fn();
+    await service.generate('first');
+    const second = service.turn(
+      [{ role: 'user', parts: [{ text: 'hello' }] }],
+      [],
+      undefined,
+      undefined,
+      state,
+    );
+    expect(state).toHaveBeenCalledWith('minute', 61);
+    const third = service.generate('third');
+    const expired = expect(third).rejects.toMatchObject({
+      code: 'GEMINI_QUEUE_TIMEOUT',
+      latencyMs: 0,
+    });
+    await vi.advanceTimersByTimeAsync(60_249);
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await second).queueMs).toBeGreaterThanOrEqual(60_250);
+    expect(state).toHaveBeenLastCalledWith('running');
+    await vi.advanceTimersByTimeAsync(5000);
+    await expired;
+    expect(request).toHaveBeenCalledTimes(2);
+    // The SDK may keep its own 20-second request timer until expiry.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('shares a provider 429 pause and resumes without exposing the upstream body', async () => {
+    vi.useFakeTimers();
+    request
+      .mockResolvedValueOnce(
+        Response.json({ error: { message: 'secret' } }, { status: 429 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          candidates: [{ content: { parts: [{ text: 'OK' }] } }],
+        }),
+      );
+    const service = new GeminiService();
+    const progress = vi.fn();
+    await expect(service.generate('first')).rejects.toMatchObject({
+      code: 'GEMINI_RATE_LIMITED',
+      providerStatus: 429,
+    });
+    const next = service.turn(
+      [{ role: 'user', parts: [{ text: 'hello' }] }],
+      [],
+      undefined,
+      undefined,
+      progress,
+    );
+    expect(progress).toHaveBeenCalledWith('provider', 15);
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await next;
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels queued work without starting a provider request', async () => {
+    const pending: ((response: Response) => void)[] = [];
+    request.mockImplementation(
+      () => new Promise((resolve) => pending.push(resolve)),
+    );
+    const service = new GeminiService();
+    const response = () =>
+      Response.json({
+        candidates: [{ content: { parts: [{ text: 'READY' }] } }],
+      });
+    const first = service.generate('first');
+    const second = service.generate('second');
+    const controller = new AbortController();
+    const queued = service.turn(
+      [{ role: 'user', parts: [{ text: 'third' }] }],
+      [],
+      undefined,
+      controller.signal,
+    );
+
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    controller.abort(new DOMException('aborted', 'AbortError'));
+    await expect(queued).rejects.toMatchObject({ code: 'GEMINI_TIMEOUT' });
+    expect(request).toHaveBeenCalledTimes(2);
+    pending[0](response());
+    pending[1](response());
+    await Promise.all([first, second]);
   });
 
   it.each([

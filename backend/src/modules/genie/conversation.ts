@@ -12,6 +12,13 @@ export type Context = {
   choices: Choice[];
   question?: Question;
   offerAlternatives?: Offer;
+  moreQuery?: {
+    dish?: string;
+    restaurant?: string;
+    cuisine?: string;
+    meal?: boolean;
+    nonvegOnly?: boolean;
+  };
 };
 
 type Reply = {
@@ -89,7 +96,11 @@ export class Conversation {
           context.offerAlternatives === true ||
           (!!context.offerAlternatives &&
             'quantity' in context.offerAlternatives),
-        dishes: row.status === 'MATCHES' ? context.choices : [],
+        dishes:
+          row.status === 'MATCHES' ||
+          (row.status === 'CLARIFY' && context.question?.action.kind === 'swap')
+            ? context.choices
+            : [],
       })),
       constraints: turns.at(-1)?.context.constraints ?? {},
       pending: current

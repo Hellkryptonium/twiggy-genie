@@ -139,6 +139,13 @@ export function directSearch(message: string, limits: Constraints) {
     if (!limits.excluded?.includes(allergen)) return;
     text = text.slice(0, exclusion.index);
   }
+  // A profile permits a range of foods. An explicit request narrows this search.
+  if (
+    /^(?:something )?non[- ]?veg(?:etarian)?(?: (?:food|meal|dishes|options|breakfast|lunch|dinner))?$/.test(
+      text,
+    )
+  )
+    return { meal: true, nonvegOnly: true };
   if (
     /^(?:full )?meal$/.test(text) ||
     (limits.diet &&

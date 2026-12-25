@@ -18,6 +18,12 @@ const filters = {
     .optional()
     .describe('Additional allergens to exclude'),
   veg_only: z.boolean().optional(),
+  nonveg_only: z
+    .boolean()
+    .optional()
+    .describe(
+      'Only dishes tagged nonveg. Excludes veg and egg. Cannot expand the profile diet.',
+    ),
   min_price: z.int().nonnegative().optional(),
   max_price: z
     .int()

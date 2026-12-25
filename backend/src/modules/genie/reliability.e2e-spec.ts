@@ -84,23 +84,40 @@ describe('Gemini failures during chat', () => {
     await web.delete('/api/cart/items/D0001').expect(200);
   });
 
-  it('shares one retry across rounds and stops before a write when it is spent', async () => {
+  it('returns verified menu results when the retry fails without changing the cart', async () => {
+    model
+      .mockResolvedValueOnce(menu)
+      .mockRejectedValueOnce(timeout)
+      .mockRejectedValueOnce(timeout);
+    const { body } = await chat(order).expect(200);
+    expect(body.status).toBe('MATCHES');
+    expect(body.dishes).toContainEqual(
+      expect.objectContaining({ id: 'D0001' }),
+    );
+    expect(body.trace.map((t: { name: string }) => t.name)).toEqual([
+      'view_cart',
+      'get_menu',
+    ]);
+    expect((await web.get('/api/cart')).body.items).toEqual([]);
+  });
+
+  it('shares one retry across rounds and preserves verified results when it is spent', async () => {
     model
       .mockRejectedValueOnce(new GeminiFailure('GEMINI_UNAVAILABLE'))
       .mockResolvedValueOnce(menu)
       .mockRejectedValueOnce(timeout);
-    const { body } = await chat(order).expect(504);
-    expect(body.code).toBe('GEMINI_TIMEOUT');
+    const { body } = await chat(order).expect(200);
+    expect(body.status).toBe('MATCHES');
+    expect(body.dishes).toContainEqual(
+      expect.objectContaining({ id: 'D0001' }),
+    );
     expect(body.usage).toMatchObject([
       { error: 'GEMINI_UNAVAILABLE' },
       { model: 'test' },
       { error: 'GEMINI_TIMEOUT' },
     ]);
     expect(model).toHaveBeenCalledTimes(3);
-    expect((await web.get('/api/genie/history')).body).toMatchObject({
-      cart: { items: [] },
-      pending: null,
-    });
+    expect((await web.get('/api/cart')).body.items).toEqual([]);
   });
 
   it('limits a provider outage to two attempts and releases the active chat', async () => {
@@ -117,7 +134,7 @@ describe('Gemini failures during chat', () => {
     const clock = vi
       .spyOn(AbortSignal, 'timeout')
       .mockImplementation((ms) =>
-        ms === 45_000 ? deadline.signal : original(ms),
+        ms === 90_000 ? deadline.signal : original(ms),
       );
     try {
       model.mockImplementationOnce(async () => {
@@ -133,20 +150,18 @@ describe('Gemini failures during chat', () => {
     }
   });
 
-  it('pauses only Gemini after a 429 and retires the previous approval', async () => {
+  it('stops after repeated 429s, retires approval and keeps direct actions available', async () => {
     await web.post('/api/cart/items').send({ dish_id: 'D0001' }).expect(200);
     const preview = (await chat('checkout').expect(200)).body;
-    model.mockRejectedValueOnce(new GeminiFailure('GEMINI_RATE_LIMITED'));
+    model.mockRejectedValue(new GeminiFailure('GEMINI_RATE_LIMITED'));
     const { body } = await chat(order, preview.reply_id).expect(503);
     expect(body).toMatchObject({
       code: 'GEMINI_RATE_LIMITED',
       retry_after_seconds: 15,
-      usage: [{ error: 'GEMINI_RATE_LIMITED' }],
-    });
-    const blocked = await chat(order).expect(503);
-    expect(blocked.body).toMatchObject({
-      code: 'GEMINI_RATE_LIMITED',
-      usage: [],
+      usage: [
+        { error: 'GEMINI_RATE_LIMITED' },
+        { error: 'GEMINI_RATE_LIMITED' },
+      ],
     });
     expect((await chat('yes', preview.reply_id)).body.status).toBe('STALE');
     expect((await chat('Find a dosa')).body.status).toBe('MATCHES');
@@ -154,17 +169,7 @@ describe('Gemini failures during chat', () => {
     expect(next.status).toBe('PREVIEW');
     expect(next.reply_id).not.toBe(preview.reply_id);
     expect(next.cart).toEqual(preview.cart);
-    expect(model).toHaveBeenCalledTimes(1);
-    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16000);
-    try {
-      model.mockResolvedValueOnce({
-        content: { parts: [{ text: 'What dish?' }] },
-      });
-      await chat('Find something crispy').expect(200);
-      expect(model).toHaveBeenCalledTimes(2);
-    } finally {
-      now.mockRestore();
-      await web.delete('/api/cart/items/D0001').expect(200);
-    }
+    expect(model).toHaveBeenCalledTimes(2);
+    await web.delete('/api/cart/items/D0001').expect(200);
   });
 });

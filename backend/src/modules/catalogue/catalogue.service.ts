@@ -129,6 +129,7 @@ export class CatalogueService {
         groups.set(r.id, group);
       }
       if (!allowsDish(profile, r, dish, input)) continue;
+      if (input.nonveg_only && dish.veg_type !== 'nonveg') continue;
       if (
         query &&
         ![r.name, r.cuisine, dish.name].some((name) =>

@@ -305,4 +305,11 @@ describe('Genie evaluation scoring', () => {
       estimatedUsd: 0,
     });
   });
+  it('reports model queue and generation time separately', () => {
+    expect(
+      modelMetrics([
+        { model: 'gemini-3.5-flash-lite', queueMs: 120, latencyMs: 450 },
+      ]),
+    ).toMatchObject({ modelQueueMs: 120, modelLatencyMs: 450 });
+  });
 });

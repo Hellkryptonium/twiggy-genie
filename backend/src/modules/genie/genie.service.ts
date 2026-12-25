@@ -3,6 +3,7 @@ import {
   GatewayTimeoutException,
   Inject,
   Injectable,
+  Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { Content, Part } from '@google/genai';
@@ -40,16 +41,22 @@ import {
   needsClarification,
 } from './request.js';
 import type { Profile } from '../identity/profile.js';
-import { GeminiFailure, geminiModel, GeminiService } from './gemini.js';
+import {
+  GeminiFailure,
+  geminiModel,
+  GeminiService,
+  type Progress,
+  providerPauseMs,
+} from './gemini.js';
 import { GenieTools } from './genie-tools.js';
 
 const discovery = ['search_restaurants', 'get_menu'];
 const maxTools = 12;
-const geminiPauseSeconds = 15;
 
 type Emit = (
   event:
     | { type: 'start' }
+    | { type: 'progress'; state: Parameters<Progress>[0]; seconds?: number }
     | { type: 'tool'; name: string; ok?: boolean }
     | { type: 'text'; text: string },
 ) => void;
@@ -59,16 +66,16 @@ function describe(dishes: Choice[]) {
     .map((d) => {
       const count = d.quantity ?? 1;
       const label = count === 1 ? d.name : `${count} × ${d.name}`;
-      return `${label} from ${d.restaurant_name} · ₹${count * d.price} · ${d.eta_minutes} min`;
+      return `${label} from ${d.restaurant_name} · ₹${count * d.price} · ${d.eta_minutes} min · ${d.rating.toFixed(1)} rating`;
     })
     .join('\n');
 }
 
-// For a meal, keep the highest-ranked variant of each base dish.
-function distinctMeals(matches: Choice[]) {
+// Keep the highest-ranked variant of each base dish for broad searches.
+function distinctDishes(matches: Choice[]) {
   const names = new Set<string>();
   return matches.filter((d) => {
-    const base = d.name.split(' (')[0];
+    const base = d.name.split(' (')[0].trim().toLowerCase();
     if (names.has(base)) return false;
     names.add(base);
     return true;
@@ -142,7 +149,7 @@ function choices(
 export class GenieService {
   private readonly checkout: Checkout;
   private readonly active = new Set<string>();
-  private geminiResumeAt = 0;
+  private readonly logger = new Logger(GenieService.name);
   constructor(
     @Inject(GenieTools) private readonly tools: GenieTools,
     @Inject(GeminiService) private readonly gemini: GeminiService,
@@ -165,6 +172,7 @@ export class GenieService {
     req: Request,
     { message, reply_to }: { message: string; reply_to?: string },
     emit?: Emit,
+    disconnected?: AbortSignal,
   ) {
     let limits: ReturnType<typeof requestLimits>;
     return this.tools.withClient(
@@ -191,6 +199,7 @@ export class GenieService {
             constraints: limits.constraints,
             choices: previous?.choices ?? [],
             question: previous?.question,
+            moreQuery: previous?.moreQuery,
           };
           const boundary = recent.findLastIndex(
             (t) => t.status === 'PLACED' || t.status === 'RESET',
@@ -210,14 +219,18 @@ export class GenieService {
             emit,
             reply_to,
             browse,
+            disconnected,
+            req.res?.getHeader('X-Request-Id')?.toString(),
           );
           // Send only the resolved reply, never SDK parts or private signatures.
           if (emit)
             for (const text of result.reply.split(/(?<=\n)/))
               emit({ type: 'text', text });
           context.trace = result.trace;
-          if (result.status === 'MATCHES' && 'dishes' in result)
+          if (result.status === 'MATCHES' && 'dishes' in result) {
             context.choices = result.dishes;
+            delete context.question;
+          }
           if (['UNAVAILABLE', 'DECLINED', 'PREVIEW'].includes(result.status))
             context.choices = [];
           if (result.status !== 'CLARIFY') delete context.question;
@@ -242,12 +255,24 @@ export class GenieService {
     emit?: Emit,
     replyTo?: string,
     browse?: { quantity: number; query?: string },
+    disconnected?: AbortSignal,
+    requestId?: string,
   ) {
-    const signal = AbortSignal.timeout(45_000);
+    const deadline = AbortSignal.timeout(90_000);
+    const signal = disconnected
+      ? AbortSignal.any([deadline, disconnected])
+      : deadline;
+    const progress: Progress = (state, seconds) =>
+      emit?.({ type: 'progress', state, seconds });
     const trace: { name: string; ok: boolean }[] = [];
     const usage: (
       | Omit<Awaited<ReturnType<GeminiService['turn']>>, 'content'>
-      | { model: string; latencyMs: number; error: GeminiFailure['code'] }
+      | {
+          model: string;
+          queueMs: number;
+          latencyMs: number;
+          error: GeminiFailure['code'];
+        }
     )[] = [];
     const answer = (
       reply: string,
@@ -282,6 +307,18 @@ export class GenieService {
       emit?.({ type: 'tool', name, ok: !result.isError });
       return result.isError ? undefined : result.structuredContent;
     };
+    const confirmation = browse
+      ? undefined
+      : await this.checkout.respond(session, call, message, replyTo);
+    if (confirmation && confirmation.status !== 'DECLINED')
+      return { ...confirmation, trace, usage };
+    if (confirmation && !replyTo) {
+      return answer(
+        'Okay, I won’t change or add anything. Your cart is unchanged.',
+        [],
+        'DECLINED',
+      );
+    }
     const unavailable = (
       reply = 'I couldn’t find a match within your limits. Would you like to browse other dishes?',
       offer: Context['offerAlternatives'] = true,
@@ -300,6 +337,7 @@ export class GenieService {
       max_eta_minutes: maxEta,
       min_spice: spicy ? 4 : undefined,
     };
+    let cartForAddition: Cart | undefined;
     const search = async (
       quantity: number,
       {
@@ -307,20 +345,27 @@ export class GenieService {
         restaurant,
         cuisine,
         meal,
+        nonvegOnly,
       }: {
         dish?: string;
         restaurant?: string;
         cuisine?: string;
         meal?: boolean;
+        nonvegOnly?: boolean;
       } = {},
     ) => {
+      const available = cartForAddition
+        ? Math.max(0, budget - cartForAddition.total)
+        : budget;
+      if (cartForAddition && available < 1) return { dishes: [] };
       const result = await call('search_restaurants', {
         ...filters,
+        nonveg_only: nonvegOnly,
         query: dish ?? restaurant,
         cuisine,
         ...(quantity > 1
-          ? { quantity, max_total: budget }
-          : { max_price: Math.max(1, budget) }),
+          ? { quantity, max_total: available }
+          : { max_price: Math.max(1, available) }),
       });
       if (!result) return;
       const { restaurants, budget_warning } = searchOutput.parse(result);
@@ -331,7 +376,9 @@ export class GenieService {
       const dishes = results.filter(
         (d) =>
           limits.accepts(d) &&
-          d.price * quantity <= budget &&
+          d.price * quantity <= available &&
+          (!cartForAddition ||
+            d.restaurant_id === cartForAddition.restaurant_id) &&
           (!dish ||
             (' ' + d.name.toLowerCase() + ' ').includes(' ' + dish + ' ')) &&
           (!restaurant ||
@@ -349,10 +396,14 @@ export class GenieService {
     // A reply to a search question can only browse. Checkout needs its own reply ID.
     if (browse) {
       const { quantity, query } = browse;
+      context.moreQuery = query ? { dish: query } : undefined;
       const results = await search(quantity, { dish: query });
       if (!results) return stop();
       if (results.warning) return askQuantity(results.warning, query);
-      const dishes = results.dishes
+      const previous = new Set(context.choices.map((dish) => dish.id));
+      const ranked = query ? results.dishes : distinctDishes(results.dishes);
+      const dishes = ranked
+        .filter((dish) => !previous.has(dish.id))
         .slice(0, 3)
         .map((d) => ({ ...d, quantity }));
       return dishes.length
@@ -361,13 +412,126 @@ export class GenieService {
             'I couldn’t find other dishes within your limits. Which dish should I look for?',
           );
     }
-    const confirmation = await this.checkout.respond(
-      session,
-      call,
-      message,
-      replyTo,
-    );
-    if (confirmation) return { ...confirmation, trace, usage };
+    if (
+      context.choices.length &&
+      /^(?:more|show more|other (?:dishes|options)|alternatives)[.!]?$/i.test(
+        message.trim(),
+      )
+    ) {
+      const previous = new Set(context.choices.map((dish) => dish.id));
+      const moreQuery = context.moreQuery ?? {};
+      const quantity = context.choices[0].quantity ?? 1;
+      const results = await search(quantity, moreQuery);
+      if (!results) return stop();
+      const ranked = moreQuery.dish
+        ? results.dishes
+        : distinctDishes(results.dishes);
+      const dishes = ranked
+        .filter((dish) => !previous.has(dish.id))
+        .slice(0, 3)
+        .map((dish) => (quantity === 1 ? dish : { ...dish, quantity }));
+      return dishes.length
+        ? answer(describe(dishes), dishes, 'MATCHES')
+        : answer(
+            'I couldn’t find additional dishes within your limits. Which preference would you like to review?',
+            [],
+            'UNAVAILABLE',
+          );
+    }
+    const suggestReplacement = async (cart: Cart, declined: boolean) => {
+      const prefix = declined ? 'No order placed. Your cart is unchanged.' : '';
+      const remaining = Math.max(0, budget - cart.total);
+      const allowance =
+        cart.total <= budget
+          ? `Your cart is ₹${cart.total}, leaving ₹${remaining} under your ₹${budget} limit.`
+          : `Your cart is ₹${cart.total}, which is ₹${cart.total - budget} over your ₹${budget} limit.`;
+      if (cart.items.length !== 1 || !cart.restaurant_id)
+        return {
+          status: declined ? 'DECLINED' : 'CLARIFY',
+          reply:
+            prefix +
+            ` ${allowance} Tell me which item you’d like to change; I won’t remove anything without asking.`,
+          trace,
+          usage,
+        };
+
+      const item = cart.items[0];
+      const menu = await call('get_menu', {
+        restaurant_id: cart.restaurant_id,
+      });
+      if (!menu)
+        return {
+          status: declined ? 'DECLINED' : 'CLARIFY',
+          reply:
+            prefix +
+            ` ${allowance} I couldn’t check replacement dishes, so your cart is unchanged.`,
+          trace,
+          usage,
+        };
+
+      const { restaurant } = menuOutput.parse(menu);
+      const replacement = restaurant.dishes
+        .filter((dish) => {
+          const total = cart.total - item.subtotal + item.quantity * dish.price;
+          return (
+            dish.id !== item.dish_id &&
+            limits.accepts({
+              ...dish,
+              restaurant_id: restaurant.id,
+              restaurant_name: restaurant.name,
+            }) &&
+            total <= budget &&
+            (!declined || total < cart.total)
+          );
+        })
+        .sort(
+          (a, b) =>
+            a.price - b.price ||
+            b.rating - a.rating ||
+            a.id.localeCompare(b.id),
+        )
+        .slice(0, 1)
+        .map((dish) => ({
+          ...dish,
+          restaurant_id: restaurant.id,
+          restaurant_name: restaurant.name,
+          quantity: item.quantity,
+        }));
+      if (!replacement.length)
+        return {
+          status: declined ? 'DECLINED' : 'CLARIFY',
+          reply:
+            prefix +
+            ` ${allowance} I couldn’t find another eligible dish at ${restaurant.name}. Your cart is unchanged; I won’t switch restaurants unless you ask.`,
+          trace,
+          usage,
+        };
+
+      delete context.moreQuery;
+      context.choices = replacement;
+      context.question = {
+        action: { kind: 'swap' },
+        ids: replacement.map((dish) => dish.id),
+        source: item.dish_id,
+      };
+      delete context.offerAlternatives;
+      return answer(
+        `${prefix} ${allowance} Would you like to replace ${item.name} with this option? Choose “first one” to confirm.\n${describe(replacement)}`,
+        replacement,
+        'CLARIFY',
+      );
+    };
+    if (confirmation?.status === 'DECLINED') {
+      const current = await call('view_cart');
+      return current
+        ? suggestReplacement(cartOutput.parse(current), true)
+        : {
+            ...confirmation,
+            reply: confirmation.reply + ' I couldn’t refresh your cart.',
+            trace,
+            usage,
+          };
+    }
     if (/^new chat$/i.test(message))
       return answer(
         'Started a new request. Your cart is unchanged.',
@@ -414,8 +578,11 @@ export class GenieService {
     if (pickForCart(message)) {
       const current = await call('view_cart');
       if (!current) return stop();
-      if (cartOutput.parse(current).items.length)
-        return answer('Your cart already has items. Which dish should I add?');
+      const cart = cartOutput.parse(current);
+      if (cart.items.length)
+        return answer(
+          `Your cart totals ₹${cart.total}, leaving ₹${Math.max(0, budget - cart.total)} under your ₹${budget} limit. Which item would you like to replace, or should I keep the cart as it is?`,
+        );
       const options = await search(1, { meal: true });
       if (!options) return stop();
       const dish = options.dishes[0];
@@ -440,12 +607,11 @@ export class GenieService {
     if (!target && needsClarification(message))
       return answer(clarify(profile, context));
     if (target) {
+      context.moreQuery = target;
       const matches = (await search(1, target))?.dishes;
       if (!matches) return stop();
-      const dishes = (target.meal ? distinctMeals(matches) : matches).slice(
-        0,
-        3,
-      );
+      const ranked = target.dish ? matches : distinctDishes(matches);
+      const dishes = ranked.slice(0, 3);
       if (dishes.length) return answer(describe(dishes), dishes, 'MATCHES');
       const { cuisine, dish } = target;
       if (!cuisine && !dish)
@@ -487,7 +653,9 @@ export class GenieService {
       const cart = cartOutput.parse(current);
       if (cart.items.length)
         return answer(
-          'Your cart already has items. What would you like to add or change?',
+          `Your cart totals ₹${cart.total}, leaving ₹${Math.max(0, budget - cart.total)} under your ₹${budget} limit. I haven’t added ${order.quantity} × ${order.query}. Would you like to replace an item instead?`,
+          [],
+          'CLARIFY',
         );
       const { query, quantity } = order;
       const result = await search(quantity, { dish: query });
@@ -534,7 +702,39 @@ export class GenieService {
     if (!edit && clarifyFirst(message, context.choices.length > 1))
       return answer(clarify(profile, context));
     const named = restaurantReference(message)?.[1];
-    if (edit === 'add_to_cart' && named && !/^r\d{3}$/i.test(named)) {
+    const view = /^(?:(?:show|view) (?:my )?)?cart[.!]?$/i.test(message);
+    const recommendation =
+      /^(?:what (?:do|should)|(?:recommend|suggest)|think .*eat|what .*eat|should .*eat)/i.test(
+        message.trim(),
+      );
+    const current =
+      edit || view || recommendation ? await call('view_cart') : undefined;
+    if ((edit || view || recommendation) && !current) return stop();
+    const cart = current ? cartOutput.parse(current) : undefined;
+    if (recommendation && cart?.items.length)
+      return suggestReplacement(cart, false);
+    if (edit === 'add_to_cart' && cart?.items.length) {
+      cartForAddition = cart;
+      const remaining = Math.max(0, budget - cart.total);
+      if (remaining < 1)
+        return answer(
+          `Your cart totals ₹${cart.total}, leaving ₹${remaining} under your ₹${budget} limit. No additional dish fits that amount. Would you like to replace an item instead?`,
+          [],
+          'CLARIFY',
+        );
+      if (
+        named &&
+        ![cart.restaurant_id, cart.restaurant_name].some(
+          (value) => value?.toLowerCase() === named.toLowerCase(),
+        )
+      )
+        return answer(
+          `Your cart is from ${cart.restaurant_name}. I won’t switch restaurants without asking. Would you like to replace an item in your current cart?`,
+          [],
+          'CLARIFY',
+        );
+    }
+    if (edit === 'add_to_cart' && named && !cartForAddition) {
       const hits = (await search(1, { restaurant: named }))?.dishes;
       if (!hits) return stop();
       if (!hits.length)
@@ -542,10 +742,6 @@ export class GenieService {
           `I couldn’t find an eligible menu for ${named} in ${profile.city}. Would you like to see dishes from other restaurants within your limits?`,
         );
     }
-    const view = /^(?:(?:show|view) (?:my )?)?cart[.!]?$/i.test(message);
-    const current = edit || view ? await call('view_cart') : undefined;
-    if ((edit || view) && !current) return stop();
-    const cart = current ? cartOutput.parse(current) : undefined;
     if (edit && edit !== 'add_to_cart' && !cart?.items.length)
       return answer('Which dish would you like to add to your empty cart?');
     if (
@@ -558,7 +754,7 @@ export class GenieService {
       return {
         ...answer(
           cart.items.length
-            ? `Your cart totals ₹${cart.total}.`
+            ? `Your cart totals ₹${cart.total}, with ₹${Math.max(0, budget - cart.total)} remaining under your ₹${budget} limit.`
             : 'Your cart is empty.',
           [],
           'CART',
@@ -578,13 +774,26 @@ export class GenieService {
         description,
         parametersJsonSchema: inputSchema,
       }));
+    delete context.moreQuery;
     const found = new Map<string, Choice>();
+    const verifiedFallback = () => {
+      const dishes = distinctDishes([...found.values()]).slice(0, 3);
+      if (!dishes.length) return;
+      const lead =
+        edit === 'add_to_cart'
+          ? 'I found these eligible dishes, but couldn’t prepare a preview. Choose one to continue.'
+          : 'I found these eligible dishes:';
+      return answer(`${lead}\n${describe(dishes)}`, dishes, 'MATCHES');
+    };
     const matches = requestedMenu(message);
     const seen = new Set<string>();
     const system =
       instructions(profile, context.choices.length > 0, cart) +
       '\nActive limits for this request: ' +
-      JSON.stringify(context.constraints);
+      JSON.stringify(context.constraints) +
+      (cartForAddition
+        ? `\nOnly recommend additions from ${cartForAddition.restaurant_name} that fit the remaining ₹${Math.max(0, budget - cartForAddition.total)}. Ask before switching restaurants or removing anything.`
+        : '');
     let reminder = '';
     // One extra generation per chat, never a replay of a tool or the whole turn.
     let retried = false;
@@ -597,20 +806,12 @@ export class GenieService {
         message:
           'Genie timed out before making a cart change. Try a simpler search or check your cart.',
       });
-    const limited = (wait: number) =>
-      new ServiceUnavailableException({
-        statusCode: 503,
-        code: 'GEMINI_RATE_LIMITED',
-        retry_after_seconds: wait,
-        trace,
-        usage,
-        message: `Genie is busy. Try again in ${wait} seconds or search for a dish by name. Your cart is unchanged.`,
-      });
     for (let round = 0; round < 8;) {
-      if (signal.aborted) throw timeout();
-      const wait = Math.ceil((this.geminiResumeAt - Date.now()) / 1000);
-      if (wait > 0) throw limited(wait);
-      const start = performance.now();
+      if (signal.aborted) {
+        const fallback = verifiedFallback();
+        if (fallback) return fallback;
+        throw timeout();
+      }
       let result;
       try {
         result = await this.gemini.turn(
@@ -618,43 +819,71 @@ export class GenieService {
           declarations,
           system + reminder,
           signal,
+          progress,
         );
-      } catch (error) {
-        if (!(error instanceof GeminiFailure))
-          throw new ServiceUnavailableException(
-            'Genie is temporarily unavailable',
-          );
-        usage.push({
-          model: geminiModel(),
-          latencyMs: Math.round(performance.now() - start),
-          error: error.code,
+      } catch (cause) {
+        const error =
+          cause instanceof GeminiFailure
+            ? cause
+            : new GeminiFailure('GEMINI_UNAVAILABLE');
+        const { code, providerStatus, queueMs, latencyMs } = error;
+        const queuedOnly =
+          code === 'GEMINI_QUEUE_FULL' ||
+          code === 'GEMINI_QUEUE_TIMEOUT' ||
+          code === 'GEMINI_KEY_MISSING';
+        if (!queuedOnly)
+          usage.push({ model: geminiModel(), queueMs, latencyMs, error: code });
+        const limited = code === 'GEMINI_RATE_LIMITED';
+        const transient =
+          limited ||
+          code === 'GEMINI_TIMEOUT' ||
+          code === 'GEMINI_NETWORK' ||
+          (code === 'GEMINI_UNAVAILABLE' && cause instanceof GeminiFailure);
+        const retry =
+          transient && !retried && !signal.aborted && !(limited && found.size);
+        this.logger.warn({
+          requestId,
+          code,
+          providerStatus,
+          queueMs,
+          latencyMs,
+          attempts: usage.length,
+          retry,
+          tools: trace.map((t) => t.name),
         });
-        if (error.code === 'GEMINI_RATE_LIMITED') {
-          this.geminiResumeAt = Date.now() + geminiPauseSeconds * 1000;
-          throw limited(geminiPauseSeconds);
-        }
-        if (signal.aborted) throw timeout();
-        if (retried) {
-          if (error.code === 'GEMINI_TIMEOUT') throw timeout();
+        if (!retry) {
+          const fallback = verifiedFallback();
+          if (fallback) return fallback;
+          if (signal.aborted || code === 'GEMINI_TIMEOUT') throw timeout();
           throw new ServiceUnavailableException({
             statusCode: 503,
-            code: error.code,
+            code,
             trace,
             usage,
+            retry_after_seconds: limited ? providerPauseMs / 1000 : undefined,
             message:
-              'Genie is temporarily unavailable. Your cart is unchanged.',
+              'Genie could not finish the model request. Search for a dish by name. Your cart is unchanged.',
           });
         }
         retried = true;
-        await pause(500, undefined, { signal }).catch(() => {
-          throw timeout();
-        });
+        // The shared traffic queue already holds all starts during a provider 429.
+        if (!limited) {
+          progress('retry', 1);
+          await pause(1000, undefined, { signal }).catch(() => {
+            throw timeout();
+          });
+          progress('running');
+        }
         continue;
       }
       round++;
       const { content, ...metrics } = result;
       usage.push(metrics);
-      if (signal.aborted) throw timeout();
+      if (signal.aborted) {
+        const fallback = verifiedFallback();
+        if (fallback) return fallback;
+        throw timeout();
+      }
       const parts = content.parts ?? [];
       const calls = parts.flatMap((p) =>
         p.functionCall ? [p.functionCall] : [],
@@ -694,7 +923,25 @@ export class GenieService {
           return answer('Please request one cart change at a time.');
         const args = calls[0].args ?? {};
         const question = checkEdit(edit, args, cart, found);
+        if (question && edit === 'add_to_cart' && cartForAddition)
+          return answer(
+            `Your cart totals ₹${cartForAddition.total}, leaving ₹${Math.max(0, budget - cartForAddition.total)} under your ₹${budget} limit. I couldn’t verify an addition that fits. Would you like to replace an item?`,
+            [],
+            'CLARIFY',
+          );
         if (question) return answer(question);
+        if (edit === 'add_to_cart' && cartForAddition) {
+          const dish = found.get(String(args.dish_id));
+          const quantity =
+            typeof args.quantity === 'number' ? args.quantity : 1;
+          const remaining = Math.max(0, budget - cartForAddition.total);
+          if (!dish || quantity * dish.price > remaining)
+            return answer(
+              `Your cart totals ₹${cartForAddition.total}, leaving ₹${remaining} under your ₹${budget} limit. That addition would exceed it. Would you like to replace an item instead?`,
+              [],
+              'CLARIFY',
+            );
+        }
         return mutate(edit, args);
       }
       const results: Part[] = [];
@@ -712,7 +959,16 @@ export class GenieService {
         const restaurants =
           searchResult?.restaurants ??
           (result ? [menuOutput.parse(result).restaurant] : []);
-        const dishes = choices(restaurants, matches).filter(limits.accepts);
+        const additionAllowance = cartForAddition
+          ? Math.max(0, budget - cartForAddition.total)
+          : Infinity;
+        const dishes = choices(restaurants, matches).filter(
+          (dish) =>
+            limits.accepts(dish) &&
+            (!cartForAddition ||
+              (dish.restaurant_id === cartForAddition.restaurant_id &&
+                dish.price <= additionAllowance)),
+        );
         for (const d of dishes) found.set(d.id, d);
         results.push({
           functionResponse: {

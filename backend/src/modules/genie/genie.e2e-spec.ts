@@ -28,6 +28,7 @@ describe('Genie over HTTP', () => {
       content: { role: 'model', parts },
       model: 'test',
       latencyMs: 1,
+      queueMs: 0,
       inputTokens: 10,
       outputTokens: 2,
       thinkingTokens: undefined,

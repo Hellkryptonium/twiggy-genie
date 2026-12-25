@@ -118,8 +118,14 @@ describe('Conversation through the chat API', () => {
     expect((await web.get('/api/cart')).body.total).toBe(0);
   });
 
-  it('compares the displayed list, preserves numbering and never treats help as approval', async () => {
+  it('compares the displayed list, preserves numbering and offers a safe replacement after decline', async () => {
     const list = await send('Kung Pao Chicken');
+    expect(list.dishes.length).toBe(3);
+    expect(
+      list.dishes.filter((dish: { name: string }) =>
+        dish.name.startsWith('Kung Pao Chicken'),
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
     const rush = await send(
       'I’m in a rush, which of those would reach me first?',
     );
@@ -133,10 +139,22 @@ describe('Conversation through the chat API', () => {
     const selected = await send('second one');
     expect(selected.cart.items[0].dish_id).toBe(list.dishes[1].id);
     expect(selected.status).toBe('PREVIEW');
-    expect((await send('Help')).status).toBe('CHAT');
-    expect((await send('yes', selected.reply_id)).status).toBe('STALE');
+    const declined = await send('no', selected.reply_id);
+    expect(declined.reply).toMatch(/₹23.*₹300/);
+    expect(declined.reply).toMatch(/\d+(?:\.\d)? rating/);
+    expect(declined.status).toBe('CLARIFY');
+    expect(declined.dishes).toHaveLength(1);
+    expect(declined.dishes[0].restaurant_id).toBe(selected.cart.restaurant_id);
     expect((await web.get('/api/cart')).body.total).toBe(277);
+    const replacement = await send('first one');
+    expect(replacement.status).toBe('PREVIEW');
+    expect(replacement.cart.total).toBeLessThanOrEqual(300);
+    expect(replacement.cart.items[0].dish_id).not.toBe(
+      selected.cart.items[0].dish_id,
+    );
     expect(model).toHaveBeenCalledTimes(1);
-    await web.delete('/api/cart/items/' + list.dishes[1].id).expect(200);
+    await web
+      .delete('/api/cart/items/' + replacement.cart.items[0].dish_id)
+      .expect(200);
   });
 });

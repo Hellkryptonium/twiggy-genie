@@ -45,6 +45,7 @@ function parse(
     .replace(/[.!?]+$/, '')
     .replace(/,? please$/, '')
     .trim();
+  if (/^(?:yes|no)$/.test(text)) return;
   const pick =
     /^(?:add|get(?: me)?|order|take|i'll take|i want) (.+?)(?: to (?:my |the )?cart)?$/.exec(
       text,
@@ -78,6 +79,10 @@ function parse(
   if (remove) return { action: { kind: 'remove' }, label: remove[1] };
   if (
     context.question &&
+    (!context.question.source ||
+      context.question.ids.length > 1 ||
+      reference.test(text) ||
+      context.choices.some((d) => d.name.toLowerCase() === text)) &&
     !/^(?:find|show|view|cart|search|order|add|get|swap|remove|make)\b/.test(
       text,
     )
@@ -163,6 +168,10 @@ export async function followUp(
     ? context.choices.find((c) => c.id === dish_id)
     : undefined;
   const restaurant_id = adding ? choice?.restaurant_id : cart.restaurant_id;
+  if (adding && cart.items.length && restaurant_id !== cart.restaurant_id)
+    return ask(
+      `Your cart is at ${cart.restaurant_name}. I won’t switch restaurants without asking. Would you like to replace an item in your current cart?`,
+    );
   const result = await call('get_menu', { restaurant_id });
   if (!result) return unavailable();
   const restaurant = menuOutput.parse(result).restaurant;
@@ -174,8 +183,17 @@ export async function followUp(
     }),
   );
   if (adding) {
-    if (!eligible.some((d) => d.id === dish_id)) return unavailable();
+    const selected = eligible.find((d) => d.id === dish_id);
+    if (!selected) return unavailable();
     const quantity = choice?.quantity ?? 1;
+    if (cart.items.length) {
+      const budget = Math.min(cart.budget, limits.constraints.max ?? Infinity);
+      const remaining = Math.max(0, budget - cart.total);
+      if (cart.total + quantity * selected.price > budget)
+        return ask(
+          `Your cart totals ₹${cart.total}, leaving ₹${remaining} under your ₹${budget} limit. Adding ${quantity} × ${selected.name} would exceed it. Would you like to replace an item instead?`,
+        );
+    }
     return { tool: 'add_to_cart', args: { dish_id, restaurant_id, quantity } };
   }
   const line = lines.find((i) => i.id === dish_id)!;

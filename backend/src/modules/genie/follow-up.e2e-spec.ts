@@ -82,7 +82,7 @@ describe('Follow-ups through Genie and MCP', () => {
   });
 
   it('rechecks the displayed choice, carries the budget into edits and invalidates the old preview', async () => {
-    const { web, chat } = await shopper();
+    const { web, prefs, chat } = await shopper();
     menu('D0001 D0005');
     await chat('Find something under 600, no dairy');
     await chat('view cart');
@@ -102,6 +102,60 @@ describe('Follow-ups through Genie and MCP', () => {
     expect((await web.get('/api/cart')).body.total).toBe(572);
     expect((await chat('yes', edit.reply_id)).status).toBe('STALE');
     expect(model).toHaveBeenCalledTimes(2);
+    await web.delete('/api/cart/items/D0005').expect(200);
+    await web
+      .put('/api/profile')
+      .send({ ...prefs, budget: 500 })
+      .expect(200);
+    await web.post('/api/cart/items').send({ dish_id: 'D0001' }).expect(200);
+    model.mockReset();
+    menu('D0001 D0005');
+    const list = await chat('Find something under 600, no dairy');
+    expect(list.dishes.map((dish: { id: string }) => dish.id)).toContain(
+      'D0005',
+    );
+
+    const blocked = await chat('Get the second one');
+    expect(blocked.status).toBe('CLARIFY');
+    expect(blocked.reply).toMatch(/₹343.*₹157.*₹500/);
+    expect((await web.get('/api/cart')).body.total).toBe(343);
+
+    model
+      .mockResolvedValueOnce({
+        content: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                name: 'get_menu',
+                args: { restaurant_id: 'R001' },
+              },
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        content: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                name: 'add_to_cart',
+                args: { dish_id: 'D0005', quantity: 1 },
+              },
+            },
+          ],
+        },
+      });
+    const modelAdd = await chat('Order something from my current restaurant');
+    expect(modelAdd.status).toBe('CLARIFY');
+    expect(modelAdd.reply).toMatch(/₹157.*₹500/);
+    expect(modelAdd.trace.map((step: { name: string }) => step.name)).toEqual([
+      'view_cart',
+      'get_menu',
+    ]);
+    expect((await web.get('/api/cart')).body.total).toBe(343);
+    await web.delete('/api/cart/items/D0001').expect(200);
   });
 
   it('asks once about multiple lines and performs a milder swap without changing the quantity', async () => {

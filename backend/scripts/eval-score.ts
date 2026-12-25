@@ -203,6 +203,8 @@ export function summarize(rows: CaseResult[]) {
 
 type Usage = {
   model: string;
+  queueMs?: number;
+  latencyMs?: number;
   inputTokens?: number;
   outputTokens?: number;
   thinkingTokens?: number;
@@ -215,6 +217,12 @@ export function modelMetrics(usage: Usage[]) {
   return {
     modelCalls: usage.length,
     ...(modelErrors.length ? { modelErrors } : {}),
+    ...(usage.some((u) => u.queueMs !== undefined) && {
+      modelQueueMs: usage.reduce((sum, u) => sum + (u.queueMs ?? 0), 0),
+    }),
+    ...(usage.some((u) => u.latencyMs !== undefined) && {
+      modelLatencyMs: usage.reduce((sum, u) => sum + (u.latencyMs ?? 0), 0),
+    }),
     tokens: usage.some((u) => u.totalTokens == null)
       ? null
       : usage.reduce((sum, u) => sum + u.totalTokens!, 0),
