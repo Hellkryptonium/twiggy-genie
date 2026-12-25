@@ -1,5 +1,5 @@
 import { Check, CircleAlert, LoaderCircle, ShieldCheck } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import cloche from '../../assets/cloche.svg';
 import { Button } from '../../components/ui/Button';
 import { RequestDraft } from '../welcome/RequestDraft';
@@ -18,6 +18,40 @@ const labels: Record<string, string> = {
   preview_order: 'Preview order',
   place_order: 'Submit approval',
 };
+
+function WaitStatus({ wait }: { wait: NonNullable<Turn['wait']> }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!wait.until) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [wait.until]);
+  const remaining = wait.until ? Math.ceil((wait.until - now) / 1000) : 0;
+  const label = {
+    minute: 'Minute limit reached. Waiting for the next AI slot.',
+    provider: 'The AI service asked us to pause. Retrying automatically.',
+    capacity: 'Genie is helping other shoppers. Your request is queued.',
+    retry: 'The AI service didn’t respond. Retrying once.',
+    chat: 'Chat limit reached. I’ll send your message when it resets.',
+  }[wait.state];
+  return (
+    <p role="status" className="flex items-center gap-2 text-sm text-coffee">
+      <LoaderCircle
+        size={16}
+        aria-hidden
+        className="shrink-0 motion-safe:animate-spin"
+      />
+      <span>
+        {label}{' '}
+        {remaining > 0 && (
+          <span aria-live="off" className="font-semibold tabular-nums">
+            {remaining}s
+          </span>
+        )}
+      </span>
+    </p>
+  );
+}
 
 function Usage({ data, error }: { data?: Diagnostics; error?: boolean }) {
   if (!import.meta.env.DEV || !data) return null;
@@ -80,8 +114,26 @@ function Exchange({
               })}
             </ul>
           )}
-          {turn.dishes?.length ? (
-            <DishCards dishes={turn.dishes} onAdd={onAdd} disabled={disabled} />
+          {turn.wait ? (
+            <WaitStatus wait={turn.wait} />
+          ) : turn.dishes?.length ? (
+            <>
+              {turn.status === 'CLARIFY' && <p>{turn.reply.split('\n')[0]}</p>}
+              {turn.status === 'MATCHES' &&
+                turn.reply.startsWith('I found these eligible dishes') && (
+                  <p>{turn.reply.split('\n')[0]}</p>
+                )}
+              <DishCards
+                dishes={turn.dishes}
+                onAdd={turn.status === 'CLARIFY' ? undefined : onAdd}
+                disabled={disabled}
+              />
+              {turn.status === 'CLARIFY' && onAdd && (
+                <Button disabled={disabled} onClick={() => onAdd('first one')}>
+                  Replace item
+                </Button>
+              )}
+            </>
           ) : turn.status === 'MATCHES' ? (
             <ol className="list-decimal space-y-2 pl-5 leading-relaxed marker:font-semibold marker:text-terracotta">
               {turn.reply.split('\n').map((line, i) => (
@@ -133,7 +185,11 @@ export function ChatPanel({
     if (!view) return;
     // Start with the first suggestion even when the list is taller than the panel.
     if (!live && last?.dishes?.length) {
-      const list = view.querySelector<HTMLElement>('article:last-of-type ol');
+      const list = view.querySelector<HTMLElement>(
+        last.status === 'CLARIFY'
+          ? 'article:last-of-type'
+          : 'article:last-of-type ol',
+      );
       if (list) {
         view.scrollTop +=
           list.getBoundingClientRect().top -
@@ -239,7 +295,12 @@ export function ChatPanel({
             ? send.error.message
             : 'Connection interrupted. Check your chat and cart before sending again.'}
           {send.error instanceof ChatError && (
-            <Usage data={send.error.diagnostics} error />
+            <>
+              {send.error.reference && (
+                <p className="mt-1 text-xs">Reference {send.error.reference}</p>
+              )}
+              <Usage data={send.error.diagnostics} error />
+            </>
           )}
         </div>
       )}

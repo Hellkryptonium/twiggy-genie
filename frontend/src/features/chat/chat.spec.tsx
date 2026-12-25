@@ -10,7 +10,10 @@ afterEach(() => {
 
 const encode = (event: object) =>
   new TextEncoder().encode(JSON.stringify(event) + '\n');
-const headers = { 'Content-Type': 'application/x-ndjson' };
+const headers = {
+  'Content-Type': 'application/x-ndjson',
+  'X-Request-Id': 'synthetic-reference',
+};
 const highCart = {
   ...emptyCart,
   restaurant_name: 'Kitchen',
@@ -400,8 +403,21 @@ it('discards an interrupted reply, checks history and never automatically retrie
   await screen.findByText('Partial preview');
   await close();
   await screen.findByText(/Connection interrupted/);
+  expect(screen.getByText('Reference synthetic-reference')).toBeTruthy();
   expect(screen.queryByText('Partial preview')).toBeNull();
   expect(history).toHaveBeenCalledTimes(2);
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('distinguishes a server outage from a signed-out session and never replays the request', async () => {
+  const { send, post } = setup();
+  post.mockReturnValueOnce(
+    new Response('private details', { status: 503, headers }),
+  );
+  await send('Get the first one');
+  await screen.findByText(/server couldn’t finish/);
+  expect(screen.getByText('Reference synthetic-reference')).toBeTruthy();
+  expect(screen.queryByText(/private details/)).toBeNull();
   expect(post).toHaveBeenCalledTimes(1);
 });
 
@@ -431,4 +447,116 @@ it('shows tool failures and a safe provider error without replaying a historical
   await chunk({ type: 'error', code: 'GEMINI_RATE_LIMITED' });
   await screen.findByText(/Genie is busy/);
   expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('shows the live queue countdown and resumes the same turn without posting again', async () => {
+  const { send, chunk, post } = setup();
+  await send('Recommend something');
+  await chunk(
+    { type: 'start' },
+    { type: 'progress', state: 'minute', seconds: 24 },
+  );
+  await screen.findByText(/Minute limit reached/);
+  expect(screen.getByText('24s')).toBeTruthy();
+  await chunk(
+    { type: 'progress', state: 'running' },
+    { type: 'text', text: 'Ready now.' },
+    { type: 'done', status: 'CHAT' },
+  );
+  await screen.findByText('Ready now.');
+  expect(screen.queryByText(/Minute limit reached/)).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('explains access failures and shows a safe support reference', async () => {
+  const { send, chunk, post } = setup();
+  await send('Find something crispy');
+  await chunk({
+    type: 'error',
+    code: 'GEMINI_REJECTED',
+    message: 'private detail',
+  });
+  await screen.findByText(/can’t access the AI service/);
+  expect(screen.queryByText(/private detail/)).toBeNull();
+  await screen.findByText('Reference synthetic-reference');
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('waits after an account guard rejection and sends the unprocessed message once', async () => {
+  const { post, send, chunk } = setup();
+  post.mockReturnValueOnce(
+    new Response(null, {
+      status: 429,
+      headers: { 'Retry-After': '1', 'X-Chat-Rejected': 'before-turn' },
+    }),
+  );
+  await send('Find a dosa');
+  await screen.findByText(/Chat limit reached/);
+  expect(post).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2), { timeout: 2500 });
+  expect(post.mock.calls[0][0].body).toEqual(post.mock.calls[1][0].body);
+  await chunk(
+    { type: 'text', text: 'Done.' },
+    { type: 'done', status: 'CHAT' },
+  );
+  await screen.findByText('Done.');
+});
+
+it('never automatically resends an approval after a rate limit', async () => {
+  const { post, send, chunk, cart } = setup();
+  cart.mockImplementation(() => Response.json(highCart));
+  await send('checkout');
+  await chunk(
+    { type: 'text', text: 'Review order' },
+    {
+      type: 'done',
+      status: 'PREVIEW',
+      cart: highCart,
+      expires_at,
+      reply_id: 'abc',
+    },
+  );
+  const approve = await screen.findByRole('button', { name: /Continue ·/ });
+  post.mockReturnValueOnce(
+    new Response(null, {
+      status: 429,
+      headers: { 'Retry-After': '1', 'X-Chat-Rejected': 'before-turn' },
+    }),
+  );
+  await userEvent.click(approve);
+  await screen.findByText(/review the cart again/i);
+  expect(post).toHaveBeenCalledTimes(2);
+});
+it('shows the explanation and a replacement action instead of adding the proposed swap', async () => {
+  const { post, send, chunk } = setup();
+  await send('no');
+  await chunk(
+    { type: 'text', text: '₹23 remaining. Replace it?\nRogan Josh' },
+    {
+      type: 'done',
+      status: 'CLARIFY',
+      dishes: [
+        {
+          id: 'D0005',
+          name: 'Rogan Josh',
+          price: 180,
+          restaurant_name: 'Kitchen',
+          restaurant_id: 'R001',
+          allergens: [],
+          veg_type: 'nonveg',
+          spice_level: 2,
+          rating: 4.5,
+          eta_minutes: 23,
+        },
+      ],
+    },
+  );
+  await screen.findByText(/₹23 remaining/);
+  expect(screen.queryByRole('button', { name: /Add 1 ×/ })).toBeNull();
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Replace item' }),
+  );
+  expect(post.mock.calls[1][0].body).toEqual(
+    JSON.stringify({ message: 'first one' }),
+  );
 });
