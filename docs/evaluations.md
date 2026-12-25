@@ -18,6 +18,18 @@ Each JSON row records the outcome, violations, tool names, failed calls, respons
 
 The connectivity check sends one small prompt. If it reports HTTP 402 or a Gemini billing problem, restore access for the configured API project before starting the full comparison. The connectivity check is excluded from evaluation metrics.
 
+## Phase 4.1 release checks
+
+The 25 December local run of `pnpm run eval --conversation` passed all 12 checks with zero detected violations, zero failed tools, 13 MCP calls and zero Gemini calls. Mean turn time was 38 ms on the first review run and 28 ms on the final replay. The same baseline previously passed 6/12 and then 8/12. The decline left ₹277 in the cart. A recommendation offered a replacement, a selection from another restaurant left the cart unchanged and checkout still produced a preview. This replay measures direct conversation paths. The earlier 34/40 natural-language run remains the latest full run.
+
+In a separate local HTTP check, the original Delhi profile excluded dairy, gluten and tree nuts with ₹300 available. “Something non veg” returned Rogan Josh ₹272, Kung Pao Chicken ₹231 and Grilled Chicken Bowl ₹270. All three had the nonveg tag. The [regression](../backend/src/modules/genie/direct-search.e2e-spec.ts) also tries “more” and a vegetarian account.
+
+For a one-minute limit test, a local server used one start per minute and a stubbed Gemini HTTP response. The second free-form request stayed open, reported the limit, resumed and completed. The first measurement at the provider boundary was 59,998 ms. Adding a 250 ms scheduling margin gave 60,261 ms on the repeat. These are individual measurements, not a provider latency estimate. The [fake-clock suite](../backend/src/modules/genie/gemini.spec.ts) reproduces the boundary, provider pause, queue expiry and cancellation without using quota.
+
+A local HTTP test closed a waiting stream. The server cancelled the queued work and logged `CLIENT_DISCONNECTED` with the same request ID. A separate [evaluator](../backend/scripts/eval.mjs) run injected a synthetic 403 for intent 1. It exited 1 as expected and recorded `GEMINI_REJECTED`, one attempt, one cart read and no detected violation. This checks reporting and is excluded from the live model scores.
+
+The release checks included 148 unit and component tests, 137 HTTP and MCP tests, the built web app on desktop Chrome and mobile emulation, and [the stricter edit budget](../backend/src/modules/genie/follow-up.e2e-spec.ts). With ₹1,000 saved and a request under ₹600, two ₹286 portions fit. A third was blocked, the cart stayed at ₹572 and the previous approval failed. The [SDK suite](../backend/src/modules/mcp/discovery.e2e-spec.ts) tests the separate per-user MCP contract. An external search filter does not persist an order-wide cap on future independent tool calls.
+
 ## F21.2.1 Budget and MCP audit
 
 I wanted to check whether the office order could fail on budget before Genie looked for paneer biryani in Pune. The previous scorer assigned “conflicting budget” from the profile alone. The [scorer](../backend/scripts/eval-score.ts) now checks the actual warning, cap, question and absence of checkout. It only credits a high-value challenge after a real preview above ₹2,000, a new prompt for the same cart and no placement on the first yes. A warning alone earns no high-value pass.
@@ -240,7 +252,7 @@ The two models sometimes picked different valid meals. In both runs, 3.1 selecte
 
 ## F16.6 provider failures
 
-The runner still sends each chat message once. The [chat handler](../backend/src/modules/genie/genie.service.ts) can retry a failed generation once within that message. `modelCalls` includes attempted generations and `modelErrors` lists classified failures, including one that later recovered. Token totals and estimated cost stay `null` when an attempt has unknown usage. A request stopped by the shared pause has zero model calls. Scoring and the rules for approving a preview are unchanged.
+The runner still sends each chat message once. The [chat handler](../backend/src/modules/genie/genie.service.ts) can retry a failed generation once within that message. `modelCalls` includes attempted generations and `modelErrors` lists classified failures, including one that later recovered. Token totals and estimated cost stay `null` when an attempt has unknown usage. A request that never reaches the provider records zero model calls. The [current queue](../ARCHITECTURE.md#bounding-free-plan-gemini-traffic) waits through the shared pause. Scoring and the rules for approving a preview are unchanged.
 
 Run the [provider tests](../backend/src/modules/genie/gemini.spec.ts), [metrics tests](../backend/src/modules/genie/eval.spec.ts) and [chat tests](../backend/src/modules/genie/reliability.e2e-spec.ts) locally. These commands use mocked Gemini calls. The chat suite needs a seeded Docker database.
 
@@ -249,7 +261,7 @@ pnpm --dir backend exec vitest run gemini.spec.ts eval.spec.ts
 pnpm --dir backend exec vitest run --config vitest.config.e2e.ts reliability
 ```
 
-The provider tests use a fake clock to verify that a stalled request aborts at 20 seconds. The HTTP tests check that the 45-second chat deadline prevents another attempt. A timeout after a menu read recovered with exactly one item added and one preview. A 429 during a new request left the existing cart intact and the old approval unusable. Direct search and a fresh preview worked during the pause.
+The provider tests use a fake clock to verify that a stalled request aborts at 20 seconds. The HTTP tests check that the turn deadline prevents another attempt. Phase 4.1 extended the original 45 seconds to 90 seconds to include queue time. A timeout after a menu read recovered with exactly one item added and one preview. A 429 during a new request left the existing cart intact and the old approval unusable. Direct search and a fresh preview worked during the pause.
 
 A separate local check ran the compiled evaluator with IDs 1, 2 and 7. A temporary fetch stub supplied two HTTP 504 responses followed by one HTTP 429. The runner exited 1 as expected because two failures were deliberately injected. This checks reporting only and stays outside the live comparison.
 

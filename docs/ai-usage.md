@@ -287,6 +287,38 @@ Codex generated [SDK checks](../backend/src/modules/mcp/discovery.e2e-spec.ts) a
 
 ### Release planning after F21.2.1
 
-I suggested building small working versions of the extras before tuning combinations. Codex reviewed the release changes, recommended staging the current browser and API together and updated the [build order](build-order.md#start-here). The next implementation covers slow Gemini calls and shared request limits. The limits in the plan are starting assumptions until the active project quota is checked.
+I suggested building small working versions of the extras before tuning combinations. Codex reviewed the release changes, recommended staging the current browser and API together and updated the [build order](build-order.md#start-here). The next implementation was slow-call recovery and shared request limits. At planning time the active project quota had not yet been checked; I later confirmed it was 15 RPM.
 
 Codex ran the combined local checks. Formatting, lint, types, catalogue verification, 136 unit and component tests, 133 HTTP and MCP tests and the production build passed. The local [browser check](../backend/scripts/verify-account.mjs) passed on desktop and in mobile Chrome emulation with Gemini disabled. This run did not exercise live Gemini, a physical phone or Render.
+
+### F21.2.2 · Free-plan Gemini traffic protection
+
+I confirmed the configured free-plan quota is 15 requests per minute and asked to avoid provider timeouts and quota exhaustion. GitHub Copilot added a per-process rolling-window guard with a 12-attempt limit, two active requests, at most eight queued requests and a two-second queue deadline. It counts each `GeminiService.turn`, including the application's retry. When Gemini fails after MCP has returned eligible dishes, the app keeps those verified choices and does not change the cart.
+
+GitHub Copilot also added queue and provider latency as separate per-attempt metrics. Existing evaluation scoring is unchanged; new evaluation output can report the two durations separately. The installed SDK exposes provider error status but no retry delay, so the existing 15-second 429 cooldown remains. This limit is per process: local evaluations and Render do not share a counter. I will not run them concurrently against the free-plan project.
+
+The focused Gemini and evaluation unit suites passed 33 tests. The focused reliability HTTP suite passed six tests against local PostgreSQL, including retry exhaustion, verified-result fallback, cooldown, deadline and cart safety. The full checks then passed formatting, lint, workspace type checking, 141 unit and component tests, 134 HTTP and MCP tests and the production build. These automated tests use mocked model responses. I did not call the live model, deploy, or run a full evaluation for this change.
+
+### F21.3 · Cart-aware additions
+
+The cart check distinguishes an estimate from a total the server can preview. GitHub Copilot added live cart and restaurant context to chat handling, then rechecked any proposed quantity, price, budget and restaurant before an edit. After the user declines a ₹277 preview under ₹300, the server reports the ₹23 remaining and offers one selected, same-restaurant replacement without mutating the cart.
+
+GitHub Copilot added the [dialogue journey](../backend/src/modules/genie/dialogue.e2e-spec.ts) for decline and explicit replacement, plus [follow-up journeys](../backend/src/modules/genie/follow-up.e2e-spec.ts) for ambiguous lines, model-directed over-budget additions and milder swaps. The server may ask for clarification before changing restaurants or removing anything, and no edit is committed from stale or model-estimated context.
+
+The full HTTP run found that a standalone **no** after a chat-only allergy or unavailable search was falling into a generic clarification path instead of declining safely. GitHub Copilot routed a non-checkout standalone no to `DECLINED` and kept `replyTo`-bound checkout handling separate. A focused replay passed 17 tests, then the full run passed 134 HTTP/MCP tests, with 141 unit/component tests and the production build also passing.
+
+Before F21.4, I ran a local combination checkpoint. The targeted stale, follow-up, history, selection and edge suites passed 22/22. Browser checks through `pnpm dev` verified the ₹286 preview, ₹228 same-restaurant replacement, over-budget and cross-restaurant clarification, explicit removal and a live budget change. Lowering the saved budget from ₹300 to ₹200 kept the ₹286 cart, showed “₹86 over budget” and rejected a standalone yes with “Please preview your cart again before confirming.” The checkpoint used no deployment or live Gemini call.
+
+### F21.4 · Recommendation variety
+
+Broad searches should keep the original category on “more” and allow named variants. GitHub Copilot added base-dish deduplication for broad and meal searches, preserved variants for explicitly named dishes and saved the previous direct-search scope. The “more” branch filters previous IDs and reruns that scope. Recommendation text now includes verified price, ETA and rating, while an occupied-cart recommendation loads live cart and menu context instead of asking the model to infer the allowance.
+
+The focused direct-search and dialogue suites passed 9/9. The full local gates passed formatting, lint, type checking, 141 unit/component tests, 134 HTTP/MCP tests and the production build. The 12-turn local conversation replay passed 12/12 with zero violations, zero model calls and no failed tools.
+
+### Phase 4.1 · Release review
+
+I used GitHub Copilot for F21.2.2 through F21.4 after pushing `3e526b5`. I asked Codex to review those changes, finish the core checks and make a busy chat explain the wait. I manage the push and manual Render deployment. I confirmed that live chat worked on the previous release after correcting its key.
+
+Codex found that the two-second queue could expire without waking at the minute boundary and report a local delay as a provider limit. Codex added a wake-up timer, a visible wait, a bounded retry and a request reference that matches redacted server logs. The [stream test](../backend/src/modules/genie/stream.e2e-spec.ts) simulates a rejected provider request and checks the reference and privacy of the warning. The [browser component tests](../frontend/src/features/chat/chat.spec.tsx) check that an approval is never resent automatically.
+
+Codex also corrected an explicit non-veg search that could show vegetarian dishes, preserved quantity on “more” and changed the replacement card to explain the swap before offering it. The [local checks](evaluations.md#phase-41-release-checks) passed 148 unit and component tests, 137 HTTP and MCP tests and 12 conversation checks. Codex also tested a dropped connection and a simulated provider rejection. The [evaluator](../backend/scripts/eval.mjs) now uses the same error codes as the server. The built app passed the desktop and emulated mobile account journey. A separate minute-long HTTP check used a simulated provider. These checks did not consume live Gemini quota or verify the new code on Render.

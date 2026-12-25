@@ -2,13 +2,13 @@
 
 Food ordering through MCP-compatible assistants and a dedicated web agent for India AI Open 2026.
 
-**Phase 3 ordering passed local and public staging checks.** All eight required MCP tools and two cart editing tools are available. Orders are simulated. No payment or delivery takes place.
+**Ordering through MCP and the web app.** All eight required MCP tools and two cart editing tools are available. Orders are simulated. No payment or delivery takes place.
 
-**[Try the web preview on Render](https://twiggy-genie-0e0k.onrender.com/).** Sign up with test details, set your food preferences and check your cart. The last verified hosted build supports drafts. [Streaming chat](#try-streaming-chat), [dish cards and checkout](#try-browser-ordering) and [live tracking](#try-live-tracking) are available locally and await deployment.
+**[Try Twiggy Genie on Render](https://twiggy-genie-0e0k.onrender.com/).** Sign up with test details and set your food preferences. Try [streaming chat](#try-streaming-chat), [dish cards and checkout](#try-browser-ordering) and [live tracking](#try-live-tracking).
 
 [Genie chat through the API](#try-genie-chat) remembers suggestions and constraints, recognizes short quantity requests and asks before broadening an unsuccessful search. Checkout waits for a separate approval. See the [40-intent evaluation](#agent-evaluation).
 
-Render served F15–F18 at `10575e3` on 24 December 2026 UTC. See the [hosted checks and open release issues](docs/staging.md#8-hosted-verification), check [live health](https://twiggy-genie-0e0k.onrender.com/api/health) or use `https://twiggy-genie-0e0k.onrender.com` as the base URL in [Try discovery](#try-discovery).
+The [last hosted checkpoint](docs/staging.md#8-hosted-verification) covers `3e526b5` through F21.2.1. The [Phase 4.1 release checks](docs/staging.md#20-phase-41-release) for queue progress, cart replacements and search variety are pending on Render. Check [live health](https://twiggy-genie-0e0k.onrender.com/api/health) or use `https://twiggy-genie-0e0k.onrender.com` as the base URL in [Try discovery](#try-discovery).
 
 ## Run locally
 
@@ -284,15 +284,14 @@ Expect `UNAVAILABLE`, an explanation naming shellfish and prawn curry, and zero 
 
 ### When Gemini is slow or busy
 
-Genie can retry one failed generation per chat request after a timeout or a temporary Gemini 503. Cart edits and approvals never run inside that retry. If a request fails while you are reviewing an order, check `Send-TwiggyChat 'cart'` and ask for a fresh `checkout` before approving.
+A minute limit now queues the request and shows a countdown. A busy worker shows a queue message without guessing when it will finish. Leave the chat open. Genie resumes automatically when a slot is free. The default is 12 generation starts per rolling minute per process, including retries. `GEMINI_REQUESTS_PER_MINUTE` is optional.
 
-| Chat response                    | What to do                                                                                                |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| HTTP 504 · `GEMINI_TIMEOUT`      | Try a shorter search such as “Find a dosa”.                                                               |
-| HTTP 503 · `GEMINI_RATE_LIMITED` | Wait for `retry_after_seconds` before another model request. Direct searches and checkout stay available. |
-| HTTP 503 · `GEMINI_UNAVAILABLE`  | Try again later or use a direct search.                                                                   |
+- A Gemini 429 pauses model starts for 15 seconds. A transient failure can retry one generation per turn. A full queue, prolonged outage or repeated rejection can still end the turn. If MCP already found eligible dishes, Genie can show them without changing the cart.
+- The signed-in chat has its own 20-turn limit. The browser waits once for a marked pre-execution 429 with a valid `Retry-After`. An approval is never automatically resubmitted. Review the current cart before approving again.
+- A stream can start with HTTP 200 and end in an error. Match the displayed reference to `requestId` in the server logs. The warning captures a safe category, provider status when available, timings and tool names. Keep keys and raw provider responses private.
+- Try **something non veg** with the Delhi profile and a ₹300 limit. This direct search returns only dishes tagged non-veg. To verify Gemini separately, try **Find a crispy dosa** and inspect the JSON chat response's `usage` array.
 
-The local chat request limit still returns HTTP 429. A provider rate limit starts a 15-second pause shared by this server's shoppers. Quota exhaustion can last longer. See [the local failure tests](docs/evaluations.md#f166-provider-failures) to reproduce these cases without spending quota.
+See [failure handling](ARCHITECTURE.md#bounding-free-plan-gemini-traffic) and the [local verification](docs/evaluations.md#phase-41-release-checks).
 
 ### Check an unavailable order
 
@@ -322,7 +321,7 @@ For ten portions on ₹400, Genie now warns about the ₹40 per-portion cap befo
 
 ### Conversational evaluation
 
-I wanted to check what happens after a shopper declines checkout and keeps talking. The [12-turn Delhi baseline](docs/evaluations.md#f211-conversational-baseline) passed **6/12** checks with four Gemini calls. The [F21.2 replay](docs/evaluations.md#f212-conversational-replies) passed **8/12** with two calls and zero detected safety violations. Both introductory questions now work locally. Repetitive alternatives and responses to an existing ₹277 cart still need work.
+I wanted to check what happens after a shopper declines checkout and keeps talking. The [12-turn Delhi baseline](docs/evaluations.md#f211-conversational-baseline) passed **6/12** checks with four Gemini calls. The [F21.2 replay](docs/evaluations.md#f212-conversational-replies) passed **8/12** with two calls and zero detected safety violations. The [Phase 4.1 replay](docs/evaluations.md#phase-41-release-checks) passed **12/12** with zero model calls. It covers distinct alternatives, a ₹277 cart, the remaining ₹23 and an attempted restaurant switch.
 
 Use a seeded local database and the server-side Gemini key. Stop the dev watcher before the runner rebuilds the API. Run `pnpm run eval --conversation` for all three conversations or add `intro`, `alternatives` or `cart` to isolate one. The runner creates temporary accounts, reads back the cart after each turn and never approves checkout. It exits with code 1 when a check fails. These [results](docs/eval-results-f21.2.jsonl) are separate from the official evaluation below.
 

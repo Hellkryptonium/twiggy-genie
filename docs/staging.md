@@ -209,10 +209,14 @@ On 24 December 2026 UTC, Render marked [`10575e3`](https://github.com/Hellkrypto
 
 The browser checks used fresh sessions and the same-session cart API to populate the read-only cart. Five synthetic web accounts, their test history, one evaluation identity and the cancelled order remain in staging. The local `pnpm account:verify` command targets Docker. Use the steps in section 7 to repeat the hosted journey.
 
+On 25 December 2026 I manually deployed `3e526b5`. I had supplied the wrong Gemini key to Render; after correcting it, I confirmed live chat worked. My `pnpm mcp:verify https://twiggy-genie-0e0k.onrender.com` run reported that all eight required tools and both cart edits passed, and that the simulated order was cancelled. I consider the staging checkpoint through F21.2.1 complete. I did not record individual network or device outcomes.
+
+Separate hosted checks on that revision matched the web assets and exercised all ten tools. A Pune request for ten portions on ₹400 returned a ₹40 unit cap and an empty cart. An old approval failed after an edit. A ₹2,000 preview took one approval while ₹2,100 and ₹3,430 each asked again. The order stream showed PLACED and ACCEPTED. The staging database retains synthetic test accounts, evaluation identities and simulated orders from these checks. The earlier generic 503 on a model-backed request did not explain the key problem in the browser. The next release adds a reference for cases like this.
+
 ### Open release checks
 
-- Better Auth logged a shared per-path rate limit on Render as well as on loopback. Sign-in passed, but users on the same route could throttle each other. F18.7 addresses this locally. [Hosted verification](#9-verify-auth-rate-limits) is pending.
-- [GitHub Actions run 3](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51642414649) initially stopped before verification because of a billing restriction. GitHub now reports success for `10575e3`. Check the new revision separately after pushing F18.7 through F21.2.1. This is a code-only release. Keep the existing Neon schema, seed and environment. Deploy the web and API together from the same passing commit.
+- Better Auth previously logged a shared per-path rate limit on Render as well as on loopback. F18.7 addresses this locally. I consider the hosted checkpoint complete on `3e526b5`; individual two-network outcomes were not transcribed separately here.
+- [GitHub Actions run 3](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51642414649) initially stopped before verification because of a billing restriction. GitHub later reported success for `10575e3`. [CI for `3e526b5`](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/51676333253) also passed.
 - Repeat the journey on a physical phone. The `10575e3` web preview kept messages as drafts. Chat and approval checks used the API.
 
 ## 9. Verify auth rate limits
@@ -281,3 +285,52 @@ After manual deployment, refresh the MCP tool list. This change needs no migrati
 1. Issue a token with `{"city":"Pune","diet":"veg","allergens":[],"budget":400}`. Call `search_restaurants` with `{"query":"paneer biryani","quantity":10}`. Expect empty results and `budget_warning.max_unit_price` of 40. Check that `view_cart` is empty and `preview_order` fails.
 2. In Genie try **order 10 paneer biryanis for the office** with the same preferences. Look for one question about quantity and no approval buttons.
 3. With a fresh vegetarian Hyderabad profile, no allergens and a ₹5,000 budget, repeat the request. Verify the dish, count and total above ₹2,000. Approve once. Expect a fresh approval prompt and no order ID. Decline the second prompt.
+
+## 16. Verify Gemini traffic protection
+
+F21.2.2 is a code-only change. The application defaults to `GEMINI_REQUESTS_PER_MINUTE=12` for the confirmed 15 RPM free-plan quota. Each process independently allows two active provider requests and up to eight queued requests for up to 65 seconds. Requests wake automatically as starts leave the rolling window. A 250 ms margin accounts for the gap between admitting an attempt and starting the SDK call. No migration or seed change is needed.
+
+Keep one Render instance while using this per-process guard. Local evaluation and Render traffic share the provider project but not the in-memory counter, so do not run them at the same time. The burst, queue-expiry and cancellation behavior is covered with mocked provider calls; do not spend free-plan quota trying to reproduce a burst against Gemini. After deployment, use one ordinary model-backed chat request and confirm it completes. Direct searches and checkout should remain available during a Gemini pause.
+
+## 17. Verify cart context
+
+F21.3 is a code-only change. It needs no migration or environment variable.
+
+1. Use the Delhi ₹300 conversation scenario. Search for **Kung Pao Chicken**, select **second one** and click **Decline** on the ₹277 preview. This sends “no” with the active reply ID. Expect a `CLARIFY` reply that states the cart is ₹277, leaves ₹23 under the ₹300 limit and offers one eligible replacement from the selected restaurant.
+2. Use **Replace item** on the offered card. Expect a fresh `PREVIEW` and the dish, quantity and restaurant shown by the card. Confirm the original ₹277 cart remains unchanged before this explicit selection.
+3. Try an addition or model-directed swap that would make the cart exceed the effective budget. Expect a clarification and no cart mutation. For a cart with multiple lines, respond with the dish name to complete an intended edit; do not accept a silent replacement.
+4. Ask for a dish from another restaurant or ask to remove an item. The server should clarify or keep the existing cart. A restaurant or item must not change from a model suggestion alone.
+
+## 18. Pre-F21.4 combination checkpoint
+
+The local pre-F21.4 check needs no hosted deployment or live Gemini call.
+
+1. Run `pnpm dev` and create a disposable non-vegetarian Bengaluru ₹300 account. Confirm search results are verified cards and a ₹286 preview creates an actual cart line.
+2. Decline the preview and select the first same-restaurant replacement. Confirm the replacement becomes a ₹228 preview and the original restaurant remains unchanged.
+3. Try an addition that would exceed the cart limit and try an item from another restaurant. Expect clarification and no mutation.
+4. Create a ₹286 preview, lower the saved budget to ₹200, save and reload. Expect the cart to show the over-budget amount and the old approval to require a fresh preview. A standalone yes should not place the order.
+5. Run the targeted stale, follow-up, history, selection and edge suites plus the full local unit, HTTP/MCP, formatting, lint, typecheck and build gates.
+
+## 19. Verify F21.4 recommendation variety
+
+1. Search for a broad meal or cuisine. Expect distinct base dishes rather than multiple variants of the same dish. A named dish search should retain variants as separate cards.
+2. Send **more** after a list. Expect cards not shown previously and no category switch away from the original meal or cuisine scope.
+3. Compare a displayed list. Each explanation should use the verified price, ETA or rating instead of an invented value.
+4. Ask for a recommendation while the cart contains ₹277 under ₹300. Expect ₹23 remaining, same-restaurant replacement guidance and no cart mutation. Run the 12-turn conversation replay locally if Gemini access is enabled. No deployment or live provider call is part of this checkpoint.
+
+## 20. Phase 4.1 release
+
+The [local checks](evaluations.md#phase-41-release-checks) are complete. Hosted verification is pending. No migration, seed or required environment change follows `3e526b5`.
+
+1. Push the reviewed changes and check the final `git rev-parse HEAD` against the successful [CI run](https://github.com/Hellkryptonium/twiggy-genie/actions). Select that revision for a manual deploy in Render. Keep the existing Gemini key and model on one instance. The optional `GEMINI_REQUESTS_PER_MINUTE` defaults to 12.
+2. Wait for Render to report the same revision as live. Run the following from the repository root. The MCP check creates a disposable identity, places a simulated order and cancels it. Its staging records remain in Neon.
+
+```powershell
+$base = 'https://twiggy-genie-0e0k.onrender.com'
+Invoke-RestMethod "$base/api/health"
+pnpm mcp:verify $base
+```
+
+3. Use a fresh Delhi non-veg shopper with a ₹300 budget who avoids dairy, gluten and tree nuts. Try **something non veg**, then **more**. Check diet tags and compare the new IDs with the previous cards. Follow [the cart check](#17-verify-cart-context) for the ₹277 preview. Declining it must leave the cart intact until a replacement is explicitly selected.
+4. Verify one real generation separately. Follow [Try Genie chat](../README.md#try-genie-chat) through the PowerShell function definition with the hosted base URL, then inspect `(Send-TwiggyChat 'Find a crispy dosa').usage`. Look for a model call without an error. Direct chat commands and the MCP smoke test can pass with no provider access.
+5. If a stream reports a failure, match the browser reference to `requestId` in Render logs. Check the category, provider status when present, queue and provider durations, attempt count and retry decision. Record sanitized results with the revision. Test saturation with the [local suite](../backend/src/modules/genie/gemini.spec.ts) to preserve hosted quota. Keep physical phone checks separate from local emulation.
