@@ -494,3 +494,9 @@ Codex ran focused tests and automated Chrome checks, including mobile emulation.
 I chose to keep one conversation and one personal cart. I wanted a visible way to start another request without deleting the earlier conversation. Codex connected **New chat** to the existing reset command, kept the separate **Clear chat** confirmation and removed **Copy draft**. It updated the affected frontend tests and ran the [focused checks](evaluations.md#p6-chat-controls).
 
 I supplied the competition checklist. Codex reorganized the README, linked the [longer guide](guide.md), added the [architecture overview](../ARCHITECTURE.md#system-overview) and captured the screenshots in Chrome from a disposable local demo account. The mobile images use a narrow browser viewport. The images show the local app, and the [hosted log](staging.md) identifies what was verified separately.
+
+## Delhi comparison after the ranking change
+
+[CI run 7](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/52125659099/job/161180481395) caught a stale assumption in the [dialogue test](../backend/src/modules/genie/dialogue.e2e-spec.ts). It expected option 2 to take 22 minutes. After the ranking change the fastest dish on that page was option 1 at 32 minutes. The earlier focused checks missed this test.
+
+Codex reproduced the failure locally and separated two checks. The comparison uses the prices and ETAs on the displayed page. The [swap walkthrough](guide.md#try-browser-ordering) selects the ₹277 Royal Point listing by name and price, and the test uses its ID. Splitting the test hit HTTP 429 because setup sent a chat message before each case. Setup now clears history through the existing endpoint. The app's ranking and rate limit stayed unchanged. All five dialogue tests, the 185-test end-to-end suite and the workspace build passed locally.

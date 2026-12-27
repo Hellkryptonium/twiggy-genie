@@ -8,10 +8,12 @@ import { AppModule } from '../../app.module.js';
 import { configureApp } from '../../configure-app.js';
 import { Database } from '../../database/database.service.js';
 import { GeminiService } from './gemini.js';
+import type { Choice } from './request.js';
 
 describe('Conversation through the chat API', () => {
   let app: INestApplication;
   let web: ReturnType<typeof request.agent>;
+  let profileId: string;
   const email = randomUUID() + '@example.com';
   const model = vi.fn();
   const send = async (message: string, reply_to?: string) =>
@@ -39,7 +41,7 @@ describe('Conversation through the chat API', () => {
       .post('/api/auth/sign-up/email')
       .send({ name: 'Test', email, password: randomUUID() })
       .expect(200);
-    await web
+    const profile = await web
       .put('/api/profile')
       .send({
         city: 'Delhi',
@@ -49,10 +51,15 @@ describe('Conversation through the chat API', () => {
         address: 'Private street',
       })
       .expect(200);
+    profileId = profile.body.id;
   });
   beforeEach(async () => {
     model.mockReset();
-    await send('new chat');
+    // Reset the fixture without using a shopper's chat turn for test setup.
+    await web
+      .delete('/api/genie/history')
+      .set('X-Profile-Id', profileId)
+      .expect(204);
   });
   afterAll(async () => {
     try {
@@ -118,26 +125,46 @@ describe('Conversation through the chat API', () => {
     expect((await web.get('/api/cart')).body.total).toBe(0);
   });
 
-  it('compares the displayed list, preserves numbering and offers a safe replacement after decline', async () => {
-    const list = await send('Kung Pao Chicken');
-    expect(list.dishes.length).toBe(3);
-    expect(
-      list.dishes.filter((dish: { name: string }) =>
-        dish.name.startsWith('Kung Pao Chicken'),
-      ).length,
-    ).toBeGreaterThanOrEqual(2);
+  it('compares the displayed cards and preserves their numbering through selection', async () => {
+    const { dishes }: { dishes: Choice[] } = await send('Kung Pao Chicken');
+    expect(dishes).toHaveLength(3);
+    for (const dish of dishes) expect(dish.name).toMatch(/^Kung Pao Chicken/);
+    // The ranking can change. Check the answer against the page the shopper saw.
+    const minutes = dishes.map((dish) => dish.eta_minutes);
+    const prices = dishes.map((dish) => dish.price);
+    const fastest = Math.min(...minutes);
+    const cheapest = Math.min(...prices);
+    const speed = `option ${minutes.indexOf(fastest) + 1} was the quickest at ${fastest} min`;
+    const cost = `option ${prices.indexOf(cheapest) + 1} cost the least at ₹${cheapest}`;
     const rush = await send(
       'I’m in a rush, which of those would reach me first?',
     );
-    expect(rush.reply).toMatch(/option 2.*22 min/);
+    expect(rush.reply).toContain(speed);
     expect(rush.usage).toEqual([]);
     expect(rush.trace).toEqual([]);
     respond('COMPARE');
     const question = await send('Which of those is better value?');
-    expect(question.reply).toMatch(/option 3.*least.*option 2.*quickest/);
+    expect(question.reply).toContain(cost);
+    expect(question.reply).toContain(speed);
     expect(question.trace).toEqual([]);
     const selected = await send('second one');
-    expect(selected.cart.items[0].dish_id).toBe(list.dishes[1].id);
+    expect(selected.cart.items[0].dish_id).toBe(dishes[1].id);
+    expect(selected.cart.total).toBe(dishes[1].price);
+    expect(selected.status).toBe('PREVIEW');
+    expect(model).toHaveBeenCalledTimes(1);
+    await web.delete('/api/cart/items/' + dishes[1].id).expect(200);
+  });
+
+  it('keeps the declined cart until the shopper selects a cheaper replacement at the same restaurant', async () => {
+    // Choose the ₹277 Royal Point listing explicitly, wherever it appears.
+    const first = await send('Kung Pao Chicken');
+    const page = first.dishes.some((dish: Choice) => dish.id === 'D0064')
+      ? first
+      : await send('Show more');
+    expect(page.dishes).toContainEqual(
+      expect.objectContaining({ id: 'D0064', price: 277 }),
+    );
+    const selected = await send('Add D0064');
     expect(selected.status).toBe('PREVIEW');
     const declined = await send('no', selected.reply_id);
     expect(declined.reply).toMatch(/₹23.*₹300/);
@@ -148,11 +175,12 @@ describe('Conversation through the chat API', () => {
     expect((await web.get('/api/cart')).body.total).toBe(277);
     const replacement = await send('first one');
     expect(replacement.status).toBe('PREVIEW');
-    expect(replacement.cart.total).toBeLessThanOrEqual(300);
+    expect(replacement.cart.total).toBeLessThan(selected.cart.total);
+    expect(replacement.cart.items[0].dish_id).toBe(declined.dishes[0].id);
     expect(replacement.cart.items[0].dish_id).not.toBe(
       selected.cart.items[0].dish_id,
     );
-    expect(model).toHaveBeenCalledTimes(1);
+    expect(model).not.toHaveBeenCalled();
     await web
       .delete('/api/cart/items/' + replacement.cart.items[0].dish_id)
       .expect(200);

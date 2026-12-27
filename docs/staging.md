@@ -298,7 +298,7 @@ Keep one Render instance while using this per-process guard. Local evaluation an
 
 F21.3 is a code-only change. It needs no migration or environment variable.
 
-1. Use the Delhi ₹300 conversation scenario. Search for **Kung Pao Chicken**, select **second one** and click **Decline** on the ₹277 preview. This sends “no” with the active reply ID. Expect a `CLARIFY` reply that states the cart is ₹277, leaves ₹23 under the ₹300 limit and offers one eligible replacement from the selected restaurant.
+1. Use the Delhi ₹300 conversation scenario. Search for **Kung Pao Chicken**. Find the ₹277 Kung Pao Chicken (Large) from Royal Point 3, using **Show more** if needed. Choose **Add**, then click **Decline** on the preview. This sends “no” with the active reply ID. Expect a `CLARIFY` reply that states the cart is ₹277, leaves ₹23 under the ₹300 limit and offers one eligible replacement from the selected restaurant.
 2. Use **Replace item** on the offered card. Expect a fresh `PREVIEW` and the dish, quantity and restaurant shown by the card. Confirm the original ₹277 cart remains unchanged before this explicit selection.
 3. Try an addition or model-directed swap that would make the cart exceed the effective budget. Expect a clarification and no cart mutation. For a cart with multiple lines, respond with the dish name to complete an intended edit; do not accept a silent replacement.
 4. Ask for a dish from another restaurant or ask to remove an item. The server should clarify or keep the existing cart. A restaurant or item must not change from a model suggestion alone.
