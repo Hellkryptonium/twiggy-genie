@@ -500,3 +500,11 @@ I supplied the competition checklist. Codex reorganized the README, linked the [
 [CI run 7](https://github.com/Hellkryptonium/twiggy-genie/actions/runs/52125659099/job/161180481395) caught a stale assumption in the [dialogue test](../backend/src/modules/genie/dialogue.e2e-spec.ts). It expected option 2 to take 22 minutes. After the ranking change the fastest dish on that page was option 1 at 32 minutes. The earlier focused checks missed this test.
 
 Codex reproduced the failure locally and separated two checks. The comparison uses the prices and ETAs on the displayed page. The [swap walkthrough](guide.md#try-browser-ordering) selects the ₹277 Royal Point listing by name and price, and the test uses its ID. Splitting the test hit HTTP 429 because setup sent a chat message before each case. Setup now clears history through the existing endpoint. The app's ranking and rate limit stayed unchanged. All five dialogue tests, the 185-test end-to-end suite and the workspace build passed locally.
+
+## Weather lookup diagnostics
+
+Codex checked the Chennai dinner reply on Render and replayed the three dishes locally. Millet Khichdi could come first even when the lookup failed. I chose a 2.5-second timeout and server-only logs so I could check what happened without interrupting the shopper. Codex changed the [weather service](../backend/src/modules/genie/weather.ts), added tests and ran the [local checks](evaluations.md#weather-lookup-diagnostics), including one live Open-Meteo request. I still need to check the logs after deploying to Render.
+
+## Chat budget corrections and submission links
+
+I shared the hosted QA report about a ₹228 preview after a ₹180 correction. Codex reproduced the stale limit, updated the parser and added [checkout tests](../backend/src/modules/genie/budget-revision.e2e-spec.ts). It ran [local Chrome and live Gemini checks](evaluations.md#correcting-the-chat-budget). It also checked the public links and all ten MCP tools at [twiggy-genie.me](https://twiggy-genie.me/) and drafted the [production notes](../README.md#how-id-run-this-in-production). Those notes describe future work.

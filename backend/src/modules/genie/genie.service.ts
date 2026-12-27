@@ -553,6 +553,29 @@ export class GenieService {
       ),
       budget_warning: warning,
     });
+    // A budget correction is never a quantity edit or permission to swap.
+    let budgetNote = '';
+    if (limits.budgetOnly && !browse) {
+      delete context.question;
+      delete context.moreQuery;
+      context.choices = [];
+      const current = await call('view_cart');
+      if (!current) return stop();
+      const cart = cartOutput.parse(current);
+      budgetNote = `Your chat limit is ₹${budget}.`;
+      if (cart.items.length) {
+        const next =
+          cart.total > budget
+            ? 'Please reduce the cart before checkout.'
+            : 'Choose Review order for a fresh preview.';
+        return answer(
+          `${budgetNote} Your cart is unchanged at ₹${cart.total}. ${next}`,
+          [],
+          'CHAT',
+        );
+      }
+      browse = { quantity: 1 };
+    }
     // A reply to a search question can only browse. Checkout needs its own reply ID.
     if (browse) {
       const { quantity, query } = browse;
@@ -565,7 +588,11 @@ export class GenieService {
         quantity,
       );
       return dishes.length
-        ? answer(describe(dishes), dishes, 'MATCHES')
+        ? answer(
+            (budgetNote ? budgetNote + '\n' : '') + describe(dishes),
+            dishes,
+            'MATCHES',
+          )
         : answer(
             'I couldn’t find other dishes within your limits. Which dish should I look for?',
           );
@@ -957,7 +984,9 @@ export class GenieService {
           'I couldn’t find other dishes within your limits. Try a different search?',
         );
       const lead = cheaper
-        ? 'These cost less than ₹' + before + '.'
+        ? budget < before
+          ? `These fit your ₹${budget} limit.`
+          : 'These cost less than ₹' + before + '.'
         : omit.length
           ? 'I’ve left out ' + omit.join(', ') + '.'
           : 'Here are some different options.';

@@ -10,7 +10,7 @@ The examples below use local Docker data and disposable shoppers. For a first pa
 
 ### Try the demo
 
-1. Choose **Try demo** on the [sign-in page](http://localhost:5173/login). The sample profile includes a delivery address. Use test details if you edit it.
+1. Choose **Try demo** on [twiggy-genie.me](https://twiggy-genie.me/) or the [local sign-in page](http://localhost:5173/login). The sample profile includes a delivery address. Use test details if you edit it.
 2. Pick **Try Hinglish**. It fills in “₹600 ke andar idli dikhao, peanuts nahi chahiye”. Send it as written. The first card has the highest rating of the three. Send **Second one** to add a ₹286 Idli Sambar. The cart shows **₹314 left**. Send **Make it two** and check the ₹572 preview and **₹28 left**.
 3. Type **yes** or choose **Place order · ₹572** to start simulated tracking. Open [Recent orders](#check-recent-orders) to find the receipt after a reload. **Decline** keeps the cart. This example works without a Gemini key.
 
@@ -27,6 +27,8 @@ The session lasts up to 24 hours. Sign out and choose **Try demo** again to star
 Start a fresh demo and send **Find idli under 600**. The saved budget is ₹600, but “under” means the total must be less than ₹600. With whole-rupee prices the **Chat limit** is ₹599. Send **Second one** and check for ₹313 left. On a phone, tap **Your cart** to see the limit beside the balance.
 
 Decline and reload. The cart and limit survive, and checkout needs a fresh review. Choose **New chat** or type **new chat**. This resets request limits and suggestions, keeps earlier messages visible and retires your current approval. The ₹286 cart stays. You now have ₹314 left.
+
+To check a [budget correction](evaluations.md#correcting-the-chat-budget), start with an empty demo cart. Send **Find a dosa under ₹350**, then **Actually my budget is now ₹180 including fees**. Check **Show more** after a reload. Every card should fit ₹180. Repeat with **Second one** before the correction. The ₹272 cart should stay intact, the old approval should disappear and **checkout** should be blocked. The simulation adds no fees.
 
 The dish cards explain a matching preference or compare the prices, ratings and delivery estimates of the options on screen. The [budget and card checks](evaluations.md#p3-remaining-budget-and-recommendation-explanations) run without a Gemini key.
 

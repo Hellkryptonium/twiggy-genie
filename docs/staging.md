@@ -384,11 +384,23 @@ Hosted and physical device checks are pending. B3 uses the existing chat route. 
 
 ## 25. B4 Weather
 
-Hosted verification is pending. B4 adds no migration, API key, environment variable or MCP tool. The public [Open-Meteo endpoint](https://open-meteo.com/) requires attribution and assumes non-commercial use. Check that the demo still fits the [terms](https://open-meteo.com/en/terms) before release. Open-Meteo warns that shared hosts including Render can hit limits earlier.
+The first hosted check returned ordinary dinner suggestions in Chennai twice. A [separate local lookup](evaluations.md#weather-lookup-diagnostics) saw rain. The old server didn't record the lookup outcome. The 2.5-second timeout and server logs still need a Render check.
 
-1. After the manual release, repeat the external SDK check in section 20. Use the [Mumbai profile](guide.md#try-weather) with an empty cart. Record the revision, local time and browser. Ask **Suggest something for this weather** during a meal window.
-2. Compare the first cards with the [city report and ranking rules](evaluations.md#b4-weather). Allow for the 15-minute cache. Look for the Open-Meteo link on weather-based suggestions. Ordinary conditions, an unavailable report or no matching dish can all leave the original order intact. A plain meal-time reply alone doesn't prove the API was reachable.
-3. Ask **Find biryani** and check that the cards match. Reload, send **Second one**, verify the preview against the card and decline. Record the actual conditions separately from the controlled rain check. Leave the outage and tracking combination for the [later pass](build-order.md#combine-features-and-improve-weak-spots).
+1. After deploying, use Chennai, Vegetarian, ₹600, no exclusions and an empty cart. Between 7 PM and 11 PM IST, ask **Suggest something for this weather**. Record the revision, time and first three dishes.
+2. Filter Render logs for `WeatherService` and the city. Each lookup records `elapsedMs` and an outcome. A cache hit won't write another entry. Look back 15 minutes for a successful lookup or one minute for a failure.
+3. Compare the hint with the [eligible dinner dishes](../ARCHITECTURE.md#weather). Rain can promote Millet Khichdi. Check for the Open-Meteo credit on a weather-based reply and again after reload. A neutral result, a failure or no matching dish can all leave the meal-time ranking in place.
+4. Ask **Find biryani**. Check the cards, reload, send **Second one**, verify the preview and decline. These steps should make no new weather request.
+
+| Server log           | What it means                                                                                                               |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `WEATHER_OK`         | A valid report returned a `hint` of `rain`, `hot`, `cool` or `neutral`. A hint alone doesn't establish that a dish matched. |
+| `WEATHER_TIMEOUT`    | The lookup hit its 2.5-second limit.                                                                                        |
+| `WEATHER_HTTP_ERROR` | Check the HTTP `status`, for example 429.                                                                                   |
+| `WEATHER_NETWORK`    | The request or response read failed.                                                                                        |
+| `WEATHER_INVALID`    | The JSON, units or values failed validation.                                                                                |
+| `WEATHER_STALE`      | The observation was over 16 minutes old or more than a minute ahead of the server clock.                                    |
+
+The log excludes shopper identifiers, addresses, chat text, provider bodies and exception messages. B4 adds no migration, API key, environment variable or MCP tool. The public [Open-Meteo endpoint](https://open-meteo.com/) requires attribution and assumes non-commercial use. Check that the demo still fits the [terms](https://open-meteo.com/en/terms) before release. Open-Meteo warns that shared hosts including Render can hit limits earlier.
 
 ## 26. B5 Shared orders
 

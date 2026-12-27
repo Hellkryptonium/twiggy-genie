@@ -328,26 +328,63 @@ export type Constraints = {
 
 export type ParsedFilters = Pick<Constraints, 'max' | 'excluded' | 'spicy'>;
 
+// A quoted menu price alone is not a budget. A stated limit or an all-in
+// amount applies to the whole cart, even if Gemini later suggests CHEAPER.
+function chatBudget(text: string) {
+  const normalized = text
+    .replace(/\b(?:rs\.?|inr)\s*(?=\d)/gi, '₹')
+    .replace(/\b(budget|limit|cap) from ₹?\s*[\d,]+ to\b/gi, '$1 to')
+    .replace(
+      /\b(?:budget|limit|cap)\b\s*(?:is|of|to|=|:|(?:just )?dropped to)?\s*(?:now\s+)?(?:only\s+)?(?=₹?\s*\d)/gi,
+      'at most ',
+    )
+    .replace(
+      /\b(?:can (?:only )?spend|can only afford|no more than|max(?:imum)?|only have)\s+(?=₹?\s*\d)/gi,
+      'at most ',
+    )
+    .replace(
+      /(?:₹\s*|\b)(\d[\d,]*)\s+(?:including|incl\.?|with|after)\s+(?:all\s+)?(?:delivery\s+)?(?:fees?|charges?|tax(?:es)?|delivery)\b/gi,
+      '₹$1 total',
+    );
+  const bound =
+    /\b(under|below|less than|within|up to|at most)\s*₹?\s*(\d[\d,]*)\b(?!\s*min)/i.exec(
+      normalized,
+    );
+  const total =
+    /₹\s*(\d[\d,]*)\s*(?:max(?:imum)?|all[ -]in|(?:in )?total|or less|is my (?:budget|limit))\b/i.exec(
+      normalized,
+    );
+  const price = bound ?? total;
+  if (!price) return;
+  const value = (amount: string) => Number(amount.replaceAll(',', ''));
+  const max = Math.min(
+    bound
+      ? value(bound[2]) - Number(/under|below|less than/i.test(bound[1]))
+      : Infinity,
+    total ? value(total[1]) : Infinity,
+  );
+  const rest = normalized.replace(price[0], '').replace(/[,.!]/g, ' ').trim();
+  return {
+    max,
+    standalone:
+      /^(?:(?:actually|please|change|set|update|reduce|lower|my|new|the|i|now|just|only|instead|in|total|max|maximum|keep|it)\b\s*)*$/i.test(
+        rest,
+      ),
+  };
+}
+
 // The thread may narrow the saved profile, never relax it.
 export function requestLimits(
   message: string,
   previous: Constraints = {},
   parsed: ParsedFilters = {},
 ) {
-  const normalized = message
-    .replace(/\bhalf an hour\b/gi, '30 minutes')
-    .replace(/₹\s*(\d[\d,]*)\s*max(?:imum)?\b/gi, 'at most ₹$1');
-  const price =
-    /\b(under|below|less than|within|up to|at most|budget(?: of)?)\s*₹?\s*([\d,]+)\b(?!\s*min)/i.exec(
-      normalized,
-    );
+  const normalized = message.replace(/\bhalf an hour\b/gi, '30 minutes');
+  const price = chatBudget(normalized);
   const max = Math.min(
     previous.max ?? Infinity,
     parsed.max ?? Infinity,
-    price
-      ? Number(price[2].replaceAll(',', '')) -
-          Number(/under|below|less than/i.test(price[1]))
-      : Infinity,
+    price?.max ?? Infinity,
   );
   const eta = /\b(within|in|under|less than)\s*(\d+)\s*min/i.exec(normalized);
   const diet =
@@ -407,6 +444,7 @@ export function requestLimits(
     spicy: wantsSpicy,
   } satisfies Constraints;
   return {
+    budgetOnly: price?.standalone,
     previousMax: previous.max,
     constraints,
     accepts: (d: Choice) =>

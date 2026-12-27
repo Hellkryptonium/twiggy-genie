@@ -2,17 +2,17 @@
 
 **Order food in chat or through an MCP assistant.** Both use the same menus, cart and checkout rules. Built for the India AI Open, Round 2 · AI Engineer.
 
-[Open Twiggy Genie](https://twiggy-genie-0e0k.onrender.com/) · [Connect an MCP client](#connect-an-mcp-client) · [Run locally](#run-locally) · [Evaluation results](#evaluation-results) · [Architecture](ARCHITECTURE.md) · [AI usage](docs/ai-usage.md)
+[Open Twiggy Genie](https://twiggy-genie.me/) · [Try an order](#try-an-order) · [Connect an MCP client](#connect-an-mcp-client) · [Run locally](#run-locally) · [Evaluation results](#evaluation-results) · [Architecture](ARCHITECTURE.md) · [Production](#how-id-run-this-in-production) · [AI usage](docs/ai-usage.md)
 
-[![Twiggy Genie in Chrome with a Bengaluru vegetarian profile, a ₹600 budget, a peanut exclusion and three starter suggestions](docs/screenshots/welcome.png)](https://twiggy-genie-0e0k.onrender.com/)
+[![Twiggy Genie in Chrome with a Bengaluru vegetarian profile, a ₹600 budget, a peanut exclusion and three starter suggestions](docs/screenshots/welcome.png)](https://twiggy-genie.me/)
 
 The [supplied catalogue](twiggy_genie_v1/README.md) has **120 restaurants and 3,000 dishes across six cities**. Delivery is simulated. There is no payment or real delivery.
 
-> **Release status** — The [last verified Render release](docs/staging.md#20-phase-41-release) covered web ordering, live Gemini, tracking and all ten MCP tools. The screenshots show the newer local build. The demo, bonus features and latest checkout changes have [local results](docs/evaluations.md#checkout-and-conversation-update). Their hosted checks are pending.
+> **Live checks** — The [public app](https://twiggy-genie.me/) and [health endpoint](https://twiggy-genie.me/api/health) responded on the custom domain. The SDK check exercised all ten MCP tools and cancelled a simulated order. The screenshots are from the local build. See the [deployment checks](docs/staging.md#25-b4-weather) for the weather follow-up.
 
 ## Try an order
 
-**Test access.** Choose **Try demo** for a private Bengaluru shopper with a ₹600 budget, vegetarian food and peanuts excluded. If the deployed version shows only sign-in, choose [Sign up](https://twiggy-genie-0e0k.onrender.com/signup) with test details and save those preferences. Each account has its own cart and orders. No shared login is required.
+Choose **Try demo** on [twiggy-genie.me](https://twiggy-genie.me/) to start without a login. The demo uses a Bengaluru vegetarian profile with a ₹600 budget and peanuts excluded. Each demo has its own chat, cart and orders. For a returning shopper, [create an account](https://twiggy-genie.me/signup) with test details and save the same preferences.
 
 1. Send **Find a dosa**. In the [local results](docs/screenshots/suggestions.png), two listings tied at 4.8. The second option cost ₹272 and had a 17-minute ETA.
 2. Send **Second one**. Check the restaurant, quantity and price in the [cart preview](docs/screenshots/checkout.png). The demo has ₹328 left. Try **Make it two** for a fresh review at ₹544.
@@ -28,12 +28,12 @@ The mobile views show one portion in a local Chrome viewport. **New chat** start
 
 ## Connect an MCP client
 
-Use **Streamable HTTP** at `https://twiggy-genie-0e0k.onrender.com/mcp`. The bearer token belongs to one fresh evaluation profile. A browser login is separate.
+Use **Streamable HTTP** at `https://twiggy-genie.me/mcp`. The bearer token belongs to one fresh evaluation profile. A browser login is separate.
 
 Run this in PowerShell. For local testing, change `$base` to `http://localhost:3000`.
 
 ```powershell
-$base = 'https://twiggy-genie-0e0k.onrender.com'
+$base = 'https://twiggy-genie.me'
 $profile = '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 $login = Invoke-RestMethod -Method Post -Uri "$base/api/eval/token" -ContentType 'application/json' -Body $profile
 "Bearer $($login.token)" | Set-Clipboard
@@ -110,6 +110,14 @@ Open [the web app](http://localhost:5173/) or [API health](http://localhost:3000
 - With the API running, `pnpm mcp:verify http://localhost:3000` exercises all ten tools with the official SDK. It creates and cancels a simulated order.
 - Stop the dev watcher before `pnpm run eval --all`. The runner rebuilds the backend, uses local PostgreSQL and consumes live model quota. [Scoring and reproduction](docs/evaluations.md)
 - See [tests and CI](docs/guide.md#checks), [local browser checks](docs/phase-5-local.md) and the [manual release procedure](docs/staging.md#5-release-a-schema-change).
+
+## How I’d run this in production
+
+I’d keep the same rule for a real order. Gemini can interpret “something cheaper”, but the server checks the cart and the shopper approves the final total.
+
+- **Quote the full price.** I’d connect the restaurant and delivery systems for live stock, tax, fees and delivery time. If a ₹160 item has ₹30 in fees, it exceeds a ₹180 budget. A changed quote would need a fresh review.
+- **Protect checkout.** I’d give each approved order an idempotency key shared with the payment and restaurant integrations. If a response goes missing, I’d check the payment and restaurant status before retrying. Failed fulfilment would trigger a void or refund.
+- **Operate it safely.** I’d separate demo traffic from real customers, replace public evaluation tokens with scoped access and restrict access to addresses and order history. I’d alert on failed checkouts and mismatches between paid and accepted orders, using request IDs to investigate without logging chat text.
 
 ## Engineering notes
 

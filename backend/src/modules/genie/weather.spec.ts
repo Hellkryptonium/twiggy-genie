@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { WeatherService } from './weather.js';
 
 const now = Date.parse('2026-01-01T14:30:00Z');
@@ -14,10 +15,14 @@ function report(temperature: number, code: number, time = now / 1000) {
 
 describe('Open-Meteo city conditions', () => {
   const request = vi.fn();
+  const log = vi.fn();
+  const warn = vi.fn();
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(now);
     vi.stubGlobal('fetch', request.mockReset());
+    vi.spyOn(Logger, 'log').mockImplementation(log.mockClear());
+    vi.spyOn(Logger, 'warn').mockImplementation(warn.mockClear());
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -39,6 +44,16 @@ describe('Open-Meteo city conditions', () => {
     expect(await weather.forCity('Mumbai')).toBe(hint);
     expect(await weather.forCity('Mumbai')).toBe(hint);
     expect(request).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      {
+        code: 'WEATHER_OK',
+        city: 'Mumbai',
+        hint: hint ?? 'neutral',
+        elapsedMs: expect.any(Number),
+      },
+      'WeatherService',
+    );
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('sends only city-centre coordinates and fixed fields, sharing each city request for 15 minutes', async () => {
@@ -71,32 +86,69 @@ describe('Open-Meteo city conditions', () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
-  it('times out after one second, backs off and recovers without retrying the turn', async () => {
+  it('uses a 2.5 second timeout, backs off and recovers without retrying the turn', async () => {
     const weather = new WeatherService();
     const timeout = vi.spyOn(AbortSignal, 'timeout');
     request.mockRejectedValueOnce(new DOMException('Timeout', 'TimeoutError'));
     expect(await weather.forCity('Mumbai')).toBeUndefined();
-    expect(timeout).toHaveBeenCalledWith(1000);
+    expect(timeout).toHaveBeenCalledWith(2500);
     vi.setSystemTime(now + 59_999);
     expect(await weather.forCity('Mumbai')).toBeUndefined();
     expect(request).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      {
+        code: 'WEATHER_TIMEOUT',
+        city: 'Mumbai',
+        elapsedMs: expect.any(Number),
+      },
+      'WeatherService',
+    );
+    expect(log).not.toHaveBeenCalled();
     vi.setSystemTime(now + 60_000);
     request.mockResolvedValueOnce(report(33, 0));
     expect(await weather.forCity('Mumbai')).toBe('hot');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledTimes(1);
   });
 
-  it('ignores rate limits, invalid data and out-of-date reports', async () => {
-    for (const response of [
-      new Response(null, { status: 429 }),
-      new Response('not JSON'),
+  it.each([
+    [
+      new Response('private body', { status: 429 }),
+      { code: 'WEATHER_HTTP_ERROR', status: 429 },
+    ],
+    [new Response('not JSON'), { code: 'WEATHER_INVALID' }],
+    [
       Response.json({ current: { temperature_2m: 40 } }),
-      report(24, 123),
-      report(80, 1),
-      report(33, 61, now / 1000 - 1800),
-      report(33, 61, now / 1000 + 1800),
-    ]) {
+      { code: 'WEATHER_INVALID' },
+    ],
+    [report(24, 123), { code: 'WEATHER_INVALID' }],
+    [report(80, 1), { code: 'WEATHER_INVALID' }],
+    [report(33, 61, now / 1000 - 1800), { code: 'WEATHER_STALE' }],
+    [report(33, 61, now / 1000 + 1800), { code: 'WEATHER_STALE' }],
+  ])(
+    'logs a safe reason and falls back for report %#',
+    async (response, failure) => {
       request.mockResolvedValueOnce(response);
-      expect(await new WeatherService().forCity('Mumbai')).toBeUndefined();
-    }
+      expect(await new WeatherService().forCity('Chennai')).toBeUndefined();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        { ...failure, city: 'Chennai', elapsedMs: expect.any(Number) },
+        'WeatherService',
+      );
+      expect(log).not.toHaveBeenCalled();
+    },
+  );
+
+  it('shares a failed lookup without logging the exception or repeating the warning', async () => {
+    request.mockRejectedValueOnce(new TypeError('private network details'));
+    const weather = new WeatherService();
+    expect(
+      await Promise.all([weather.forCity('Delhi'), weather.forCity('Delhi')]),
+    ).toEqual([undefined, undefined]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      { code: 'WEATHER_NETWORK', city: 'Delhi', elapsedMs: expect.any(Number) },
+      'WeatherService',
+    );
+    expect(log).not.toHaveBeenCalled();
   });
 });

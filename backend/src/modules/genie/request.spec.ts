@@ -277,6 +277,29 @@ describe('Constraints for one Genie turn', () => {
     expect(requestLimits('in 20 minutes').accepts(dish)).toBe(false);
     expect(requestLimits('under ₹2,000').accepts(dish)).toBe(true);
   });
+  it.each([
+    ['Actually my budget is now ₹180 including fees', 180],
+    ['My new budget is 175, show cheaper options', 175],
+    ['Change my budget from ₹350 to ₹180', 180],
+    ['I can only spend ₹190 in total', 190],
+    ['Something cheaper please, ₹180 including delivery fees', 180],
+    ['₹180 all in', 180],
+    ['My budget just dropped to Rs. 165', 165],
+    ['180 including fees', 180],
+    ['₹160 is my budget', 160],
+    ['I want 2 total', 349],
+    ['Within 30 minutes please', 349],
+    ['Keep it under ₹180 including fees', 179],
+    ['Budget: ₹1,200', 349],
+    ['Within 20 min, my limit is ₹160', 160],
+    ['₹286 is expensive, could we do better?', 349],
+    ['Make it two', 349],
+  ])('keeps the safe total for %s', (text, max) => {
+    const previous = requestLimits('Find a dosa under ₹350 without peanuts');
+    const revised = requestLimits(text, previous.constraints);
+    expect(revised.constraints).toMatchObject({ max, excluded: ['peanut'] });
+  });
+
   it('keeps combined limits through a follow-up when the wording changes', () => {
     const order = requestLimits(
       'Something spicy and vegetarian, ₹300 max, leave out peanuts, soy or dairy, here in half an hour',

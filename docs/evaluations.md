@@ -18,6 +18,16 @@ Each JSON row records the outcome, violations, tool names, failed calls, respons
 
 The connectivity check sends one small prompt. If it reports HTTP 402 or a Gemini billing problem, restore access for the configured API project before starting the full comparison. The connectivity check is excluded from evaluation metrics.
 
+## Correcting the chat budget
+
+The hosted QA report described a ₹228 preview after a shopper lowered the limit to ₹180. The old [parser](../backend/src/modules/genie/request.ts) kept ₹349 from “under ₹350” for several ways of changing the budget. A separate local replay of “Change my budget to ₹180 including fees” reached a question about which dish to change. The correction now reaches the budget check before the cart edit parser.
+
+With the local build, desktop Chrome showed ₹124, ₹156 and ₹138 after the correction. Reload and **Show more** returned ₹92 and ₹100. **First one** previewed ₹92 and typed **yes** placed one simulated order. In a separate 390-pixel touch viewport, the existing ₹272 cart remained intact and **checkout** was blocked after reload. The [HTTP tests](../backend/src/modules/genie/budget-revision.e2e-spec.ts) also checked stale approval IDs and an over-budget quantity change.
+
+After **Find idli under ₹350**, the follow-up “My wallet is feeling the pinch. Something cheaper? ₹180 including fees.” used one live Gemini call. Genie returned three dishes within ₹180. The first selection previewed ₹124 without placing an order. This was a local app with live Gemini. The custom domain still needs the updated build for the [same check](guide.md#check-the-remaining-budget).
+
+The first combined test file hit the signup limit. The three new cases now use their own fixture. The budget work passed 61 focused unit tests and 49 end-to-end tests across eleven files. To repeat the smallest set, run `pnpm --dir backend test request.spec.ts` and `pnpm --dir backend test:e2e budget-revision.e2e-spec.ts` against the seeded local database.
+
 ## P6 chat controls
 
 I wanted to start another search without losing the earlier messages. **New chat** now sends the existing reset command from the conversation header. **Clear chat** still asks before deleting messages. I removed **Copy draft** because the starter already fills an editable message and the shopper can send it directly. The group order's **Copy link** still shares an invitation.
@@ -118,7 +128,7 @@ The [Chrome runs](../backend/scripts/verify-account.mjs) covered regular account
 
 The three starters and the comparison reload check passed at 1366 × 768, 1280 × 720, 390 × 844 and 360 × 740. The two smaller sizes used Chrome touch emulation. The spicy starter ran with a model double, then with live Gemini at all four sizes. The live first search took two calls per size. The next page used none.
 
-The voice checks supplied speech events. The meal and weather journeys used a fixed clock and controlled reports. Separate live Open-Meteo checks included one-second timeouts. A diagnostic request with a longer timeout returned HTTP 200 for both Mumbai and Bengaluru. The app kept its one-second limit and the fallback to meal-time ranking. A real microphone, physical phone and hosted provider latency remain unchecked here.
+The voice checks supplied speech events. The meal and weather journeys used a fixed clock and controlled reports. Separate live Open-Meteo checks included one-second timeouts. A diagnostic request with a longer timeout returned HTTP 200 for both Mumbai and Bengaluru. That build still used a one-second limit. The [weather follow-up](#weather-lookup-diagnostics) covers the later change. A real microphone, physical phone and hosted provider latency remain unchecked here.
 
 ### Chat replays
 
@@ -496,7 +506,15 @@ The built service queried three city centres. [Open-Meteo](https://open-meteo.co
 | Delhi   | 15.5°C      | 2            | Cool                   |
 | Chennai | 25.8°C      | 1            | Keep meal-time ranking |
 
-The live sample covered the cool and ordinary cases. Rain and heat were controlled inputs. City estimates can differ from conditions at a delivery address. [Hosted verification](staging.md#25-b4-weather) is pending.
+That live sample covered the cool and ordinary cases. Rain and heat were controlled inputs. City estimates can differ from conditions at a delivery address.
+
+### Weather lookup diagnostics
+
+Two Chennai requests on Render returned dinner suggestions without a weather credit. A separate local Open-Meteo request returned code 51, which Genie treats as rain. Replaying the three cards at dinner time put Millet Khichdi first with rain, ordinary weather and a simulated timeout. Moving biryani to the front of the input let the replay show that rain promoted Millet Khichdi. The original hosted response gave no evidence of what Render received.
+
+With the 2.5-second timeout, 32 [provider](../backend/src/modules/genie/weather.spec.ts) and [meal-time](../backend/src/modules/genie/meal-time.spec.ts) unit tests passed. They covered neutral weather, timeout, HTTP 429, network failure, invalid and stale reports, and recovery after a minute. The first end-to-end run couldn't reach local PostgreSQL during signup. With access to the running Docker database, all six meal and weather cases passed. These use a fixed clock and controlled weather.
+
+Two simultaneous calls to the updated local service for Chennai shared one live Open-Meteo request. Both returned `rain`. The server wrote one `WEATHER_OK` entry with `elapsedMs` of 614. That request also fit the old timeout. The [Render check](staging.md#25-b4-weather) still needs the new logs.
 
 To repeat the automated checks with the seeded local database and Chrome, run these commands from the repository root.
 
