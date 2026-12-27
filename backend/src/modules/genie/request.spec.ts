@@ -2,13 +2,17 @@ import type { RestaurantResult } from '../catalogue/contracts.js';
 import dishes from '../../../../twiggy_genie_v1/dishes.json' with { type: 'json' };
 import {
   allergyConflict,
+  canRepeatSpicySearch,
   commonAllergens,
   alternativeReply,
   directSearch,
+  dishAtVenue,
+  rejectedDishes,
   editFor,
   portionOrder,
   requestedMenu,
   requestLimits,
+  usualRequest,
   needsClarification,
   type Choice,
 } from './request.js';
@@ -29,6 +33,37 @@ const dish: Choice = {
 };
 
 describe('Constraints for one Genie turn', () => {
+  it('only repeats a spicy search when the stored filters cover the whole request', () => {
+    const repeat = (message: string) =>
+      canRepeatSpicySearch(message, requestLimits(message).constraints);
+    expect(repeat('Show me something spicy under ₹300.')).toBe(true);
+    expect(repeat('Something spicy without peanuts')).toBe(true);
+    expect(repeat('Something spicy from Royal Point 3')).toBe(false);
+    expect(repeat('Something spicy but light')).toBe(false);
+  });
+
+  it('keeps the restaurant on a usual request and asks before handling mixed instructions', () => {
+    const parse = (text: string) =>
+      usualRequest(text, requestLimits(text).constraints);
+    expect(parse('What’s my usual?')).toEqual({ restaurant: undefined });
+    expect(parse('What do I usually order at R003?')).toEqual({
+      restaurant: 'r003',
+    });
+    expect(
+      parse('Please order my usual from ROYAL POINT 3 without soy under ₹300.'),
+    ).toEqual({ restaurant: 'royal point 3' });
+    expect(
+      parse('Order my usual, but something vegetarian for my friend too'),
+    ).toEqual({ clarify: true });
+    expect(parse('My usual without sesame')).toEqual({ clarify: true });
+    expect(parse('Same as yesterday, but nothing with peanuts.')).toEqual({
+      yesterday: true,
+    });
+    expect(parse('Same as yesterday without sesame')).toMatchObject({
+      clarify: true,
+    });
+    expect(parse('What do I like?')).toBeUndefined();
+  });
   it('only explains allergens present on every v1 variant of each named dish', () => {
     const names = new Set(
       dishes.map((d) => d.name.split(' (')[0].toLowerCase()),
@@ -132,10 +167,29 @@ describe('Constraints for one Genie turn', () => {
   it('only strips exclusions and prices that became active constraints', () => {
     expect(search('A vegetarian dinner without dairy under 350')).toEqual({
       meal: true,
+      period: 'dinner',
     });
     expect(search('Jain food, gluten free')).toEqual({ meal: true });
     expect(directSearch('Chinese food without soy', {})).toBeUndefined();
     expect(directSearch('dessert under 300', {})).toBeUndefined();
+  });
+  it('keeps an explicit meal period separate from a general suggestion', () => {
+    expect(search('What should I eat now?')).toMatchObject({ meal: true });
+    expect(search('Suggest a meal')).toMatchObject({ meal: true });
+    expect(search('Suggest lunch')).toEqual({ meal: true, period: 'lunch' });
+    expect(search('Vegetarian breakfast under ₹300')).toEqual({
+      meal: true,
+      period: 'breakfast',
+    });
+    expect(search('Non-veg dinner')).toEqual({
+      meal: true,
+      period: 'dinner',
+      nonvegOnly: true,
+    });
+    expect(search('Evening snacks')).toEqual({ meal: true, period: 'snack' });
+    expect(search('Biryani')).toEqual({ dish: 'biryani' });
+    expect(search('Something nice')).toBeUndefined();
+    expect(search('Suggest a low-carb dinner')).toBeUndefined();
   });
   it('leaves edits, comparisons and unrecognized qualifiers to existing flows', () => {
     for (const text of [
@@ -247,6 +301,18 @@ describe('Constraints for one Genie turn', () => {
         .excluded,
     ).toEqual(['peanut']);
   });
+  it.each([
+    ['Same as yesterday, but nothing with peanuts.', ['peanut']],
+    ['Nothing with groundnuts or tree nuts', ['peanut', 'tree_nut']],
+    ['Nothing containing milk, eggs or soya', ['dairy', 'egg', 'soy']],
+    ['Nothing that contains gluten and shellfish', ['gluten', 'shellfish']],
+    ['Nothing with peanuts but eggs are fine', ['peanut']],
+    ['Nothing with peanuts, I would like an egg dish', ['peanut']],
+    ['Nothing wrong with peanuts', []],
+    ['Nothing spicy, eggs are fine', []],
+  ] as const)('scopes "nothing" exclusions in %s', (message, expected) => {
+    expect(requestLimits(message).constraints.excluded).toEqual(expected);
+  });
   it('checks extra dietary exclusions even if the model omits the filter', () => {
     const first = requestLimits('Keep tree nuts out of my lunch');
     expect(first.constraints.excluded).toEqual(['tree_nut']);
@@ -273,5 +339,13 @@ describe('Constraints for one Genie turn', () => {
     expect(
       requestLimits('without dairy').accepts({ ...dish, allergens: ['dairy'] }),
     ).toBe(false);
+  });
+});
+it('separates negative food requests from restaurant names', () => {
+  expect(rejectedDishes('anything but fried rice')).toContain('fried rice');
+  expect(rejectedDishes('anything except noodles')).toContain('noodles');
+  expect(dishAtVenue('chicken kathi roll dosa cafe')).toEqual({
+    dish: 'chicken kathi roll',
+    venue: 'Dosa Cafe',
   });
 });

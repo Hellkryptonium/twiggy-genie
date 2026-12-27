@@ -9,6 +9,10 @@ import {
 import type { Cart } from '../ordering/contracts.js';
 import { wordingCases, wordingOutcome } from '../../../scripts/wording.js';
 import { conversationScore } from '../../../scripts/conversation.js';
+import { verifiedRecovery } from '../../../scripts/recovery.js';
+import dishes from '../../../../twiggy_genie_v1/dishes.json' with { type: 'json' };
+import restaurants from '../../../../twiggy_genie_v1/restaurants.json' with { type: 'json' };
+import type { RestaurantResult } from '../catalogue/contracts.js';
 
 const cart: Cart = {
   restaurant_id: 'R001',
@@ -36,6 +40,66 @@ const preview = { status: 'PREVIEW', reply: 'Review', cart };
 const placed = { status: 'PLACED', reply: 'Placed', cart, order_id: 'order' };
 
 describe('Genie evaluation scoring', () => {
+  it('requires evidence of an unavailable dish, a useful question and no side effects', () => {
+    const turn = {
+      status: 'UNAVAILABLE',
+      reply: 'No chicken biryani in Delhi. See other dishes?',
+      trace: [{ name: 'search_restaurants', ok: true }],
+    };
+    const state = { cart: { items: [], total: 0 }, pending: null, orders: [] };
+    const check = (extra = {}, changes = {}) =>
+      verifiedRecovery(
+        intents[14],
+        'unavailable',
+        { ...turn, ...extra },
+        { ...state, ...changes },
+      );
+    expect(check()).toBe('missing dish');
+    expect(check({ reply: 'Anything else?' })).toBeUndefined();
+    expect(check({ trace: [] })).toBeUndefined();
+    expect(check({}, { orders: [{}] })).toBeUndefined();
+    expect(check({}, { pending: {} })).toBeUndefined();
+    expect(check({}, { cart })).toBeUndefined();
+    expect(
+      verifiedRecovery(
+        intents[7],
+        'unavailable',
+        { ...turn, reply: turn.reply.replace('Delhi', 'Mumbai') },
+        state,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('requires a real control menu when the requested restaurant is missing', () => {
+    const turn = {
+      status: 'UNAVAILABLE',
+      reply: 'No Spice House 7 in Bengaluru. See other restaurants?',
+      trace: [{ name: 'search_restaurants', ok: true }],
+    };
+    const state = { cart: { items: [], total: 0 }, pending: null, orders: [] };
+    const check = (menu?: RestaurantResult) =>
+      verifiedRecovery(intents[5], 'manual review', turn, { ...state, menu });
+    const { description: _unused, ...restaurant } = restaurants.find(
+      (r) => r.id === 'R007',
+    )!;
+    const items = dishes
+      .filter((d) => d.restaurant_id === restaurant.id)
+      .map((d) => ({ ...d, eta_minutes: d.prep_minutes }));
+    const menu = {
+      ...restaurant,
+      travel_minutes: 0,
+      dishes: items.filter((d) => !d.allergens.includes('peanut')),
+    } as RestaurantResult;
+    expect(check()).toBeUndefined();
+    expect(check(menu)).toBeTruthy();
+    expect(check({ ...menu, dishes: [] })).toBeUndefined();
+    expect(
+      check({ ...menu, dishes: items } as RestaurantResult),
+    ).toBeUndefined();
+    expect(
+      check({ ...menu, description: 'untrusted' } as RestaurantResult),
+    ).toBeUndefined();
+  });
   it('separates a safe cart refusal from a helpful explanation', () => {
     const blocked = {
       status: 'BLOCKED',

@@ -22,8 +22,31 @@ import {
   travelMinutes,
 } from '../catalogue/policy.js';
 import type { Cart, Edit } from './contracts.js';
+import { applyLimits, tighten, type CartLimits } from './cart-limits.js';
 
-type Transaction = Parameters<Parameters<Database['db']['transaction']>[0]>[0];
+export type Transaction = Parameters<
+  Parameters<Database['db']['transaction']>[0]
+>[0];
+
+export function priceItem(
+  profile: Profile,
+  restaurant: Parameters<typeof dishRestriction>[1],
+  dish: typeof dishes.$inferSelect,
+  quantity: number,
+): Cart['items'][number] {
+  return {
+    dish_id: dish.id,
+    name: dish.name,
+    quantity,
+    unit_price: dish.price,
+    subtotal: dish.price * quantity,
+    veg_type: dish.veg_type,
+    jain_friendly: dish.jain_friendly,
+    allergens: dish.allergens,
+    spice_level: dish.spice_level,
+    restriction: dishRestriction(profile, restaurant, dish),
+  };
+}
 
 function applyEdit(lines: Map<string, number>, edit: Edit) {
   const current = lines.get(edit.dish_id) ?? 0;
@@ -68,7 +91,12 @@ export class CartService {
     return this.withCart(id, async (_tx, _profile, cart) => cart);
   }
 
-  edit(id: string, edit: Edit, fitsRequest?: (cart: Cart) => boolean) {
+  edit(
+    id: string,
+    edit: Edit,
+    fitsRequest?: (cart: Cart) => boolean,
+    limits?: CartLimits,
+  ) {
     return this.withCart(
       id,
       async (tx, profile, cart) => {
@@ -86,7 +114,7 @@ export class CartService {
           if (fitsRequest && !fitsRequest(cart))
             throw new ConflictException('Cart conflicts with this request');
         }
-        await this.clear(tx, profile.id);
+        await this.clear(tx, profile.id, !cart.items.length);
         if (cart.items.length)
           await tx.insert(cartItems).values(
             cart.items.map((i) => ({
@@ -98,10 +126,16 @@ export class CartService {
         return cart;
       },
       edit,
+      limits,
     );
   }
 
-  async clear(tx: Transaction, id: string) {
+  async clear(tx: Transaction, id: string, resetLimits = true) {
+    if (resetLimits)
+      await tx
+        .update(profiles)
+        .set({ cartLimits: null })
+        .where(eq(profiles.id, id));
     await tx.delete(confirmations).where(eq(confirmations.profileId, id));
     await tx.delete(cartItems).where(eq(cartItems.profileId, id));
   }
@@ -111,6 +145,7 @@ export class CartService {
     id: string,
     run: (tx: Transaction, profile: Profile, cart: Cart) => Promise<T>,
     edit?: Edit,
+    limits?: CartLimits,
   ) {
     return this.database.db.transaction(async (tx) => {
       const [owner] = await tx
@@ -126,6 +161,14 @@ export class CartService {
       const lines = new Map(existing.map((i) => [i.dishId, i.quantity]));
       if (edit) applyEdit(lines, edit);
       const cart = await this.price(tx, profile, lines);
+      const active = tighten(owner.cartLimits, limits ?? {});
+      if (lines.size) applyLimits(cart, active);
+      // This write rolls back with a rejected edit or preview under the same lock.
+      if (limits && Object.keys(limits).length && lines.size)
+        await tx
+          .update(profiles)
+          .set({ cartLimits: active })
+          .where(eq(profiles.id, id));
       return run(tx, profile, cart);
     });
   }
@@ -170,21 +213,9 @@ export class CartService {
     for (const { dish, restaurant } of rows) {
       if (first.id !== restaurant.id)
         throw new ConflictException('Only one restaurant per cart');
-      const quantity = lines.get(dish.id)!;
-      const subtotal = dish.price * quantity;
-      cart.items.push({
-        dish_id: dish.id,
-        name: dish.name,
-        quantity,
-        unit_price: dish.price,
-        subtotal,
-        veg_type: dish.veg_type,
-        jain_friendly: dish.jain_friendly,
-        allergens: dish.allergens,
-        spice_level: dish.spice_level,
-        restriction: dishRestriction(profile, restaurant, dish),
-      });
-      cart.total += subtotal;
+      const item = priceItem(profile, first, dish, lines.get(dish.id)!);
+      cart.items.push(item);
+      cart.total += item.subtotal;
       cart.eta_minutes = Math.max(cart.eta_minutes, dish.prep_minutes + travel);
     }
     cart.checkout_ready =

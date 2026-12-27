@@ -2,7 +2,9 @@ import type { RestaurantResult } from '../catalogue/contracts.js';
 import { permitsDiet } from '../catalogue/policy.js';
 import { normalizeAllergen } from '../identity/profile.js';
 import dishes from '../../../../twiggy_genie_v1/dishes.json' with { type: 'json' };
+import restaurants from '../../../../twiggy_genie_v1/restaurants.json' with { type: 'json' };
 import type { Cart } from '../ordering/contracts.js';
+import type { MealPeriod } from './meal-time.js';
 
 export type Choice = RestaurantResult['dishes'][number] & {
   restaurant_id: string;
@@ -96,6 +98,46 @@ export function commonAllergens(menu: { name: string; allergens: string[] }[]) {
 
 const menuAllergens = commonAllergens(dishes);
 
+// Recognise a menu item followed by a branch name even without "from" or a number.
+const venues = [
+  ...new Set(restaurants.map((r) => r.name.replace(/ \d+$/, ''))),
+];
+export function dishAtVenue(message: string) {
+  const text = message.toLowerCase().replace(/[.!?]$/, '');
+  const venue = venues.find((name) => text.endsWith(' ' + name.toLowerCase()));
+  if (!venue) return;
+  const dish = text
+    .slice(0, -venue.length)
+    .trim()
+    .replace(/ (?:at|from)$/, '')
+    .replace(/^(?:find|show me|order|add) (?:a |an )?/, '');
+  if (menuAllergens.has(dish)) return { dish, venue };
+}
+
+const dishTerms = new Set(
+  [...menuAllergens.keys()].flatMap((name) =>
+    name.split(' ').map((_, i) => name.split(' ').slice(i).join(' ')),
+  ),
+);
+export function rejectedDishes(message: string) {
+  const text = message.toLowerCase().replace(/[’]/g, "'");
+  const rejected = new Set<string>();
+  for (const m of text.matchAll(
+    /\b(?:other than|anything but|except(?: for)?|instead of|avoid|don't want|no more|no|not)\s+(?:(?:a|the|any|more)\s+)?(?=([a-z ]+))/g,
+  )) {
+    const target = m[1].trim();
+    for (const term of dishTerms) {
+      if (
+        target === term ||
+        target === term + 's' ||
+        target.startsWith(term + ' ')
+      )
+        rejected.add(term);
+    }
+  }
+  return [...rejected];
+}
+
 export function allergyConflict(message: string, exclusions: string[]) {
   const text = message
     .toLowerCase()
@@ -118,9 +160,8 @@ export function allergyConflict(message: string, exclusions: string[]) {
   }
 }
 
-// Only bypass the model when the entire request maps to a read-only MCP search.
 // requestLimits owns the filters. Never drop an unrecognized qualifier.
-export function directSearch(message: string, limits: Constraints) {
+function searchSubject(message: string, limits: Constraints) {
   let text = message
     .toLowerCase()
     .replace(
@@ -139,19 +180,76 @@ export function directSearch(message: string, limits: Constraints) {
     if (!limits.excluded?.includes(allergen)) return;
     text = text.slice(0, exclusion.index);
   }
+  return text;
+}
+
+// Gemini can pick the first cards. Repeat only a request fully covered by the saved filters.
+export function canRepeatSpicySearch(message: string, limits: Constraints) {
+  const text = searchSubject(message, limits);
+  return limits.spicy && (text === 'spicy' || text === 'something spicy');
+}
+
+// A mixed request must not fall through to an ordinary model-directed add.
+export function usualRequest(message: string, limits: Constraints) {
+  const normalized = message.replaceAll('’', "'").replace(/\s+/g, ' ').trim();
+  if (/^(?:the )?same (?:as )?yesterday\b/i.test(normalized)) {
+    const subject = searchSubject(
+      normalized.replace(/,? but /i, ' ').replace(/nothing with /i, 'without '),
+      limits,
+    );
+    return subject && /^(?:the )?same (?:as )?yesterday$/.test(subject)
+      ? { yesterday: true }
+      : { clarify: true, yesterday: true };
+  }
+  if (!/\b(?:my usual|what do i usually order)\b/i.test(normalized)) return;
+  const subject = searchSubject(normalized, limits);
+  const variation =
+    subject &&
+    /^(?:something (?:like|similar to) )?my usual(?: from ([a-z0-9' &-]+?))?(?:,? but (?:something )?(cheaper|less spicy|different))?$/.exec(
+      subject,
+    );
+  if (variation && (variation[2] || subject.startsWith('something ')))
+    return { restaurant: variation[1], variation: variation[2] ?? 'different' };
+  const match =
+    subject &&
+    /^(?:(?:(?:get(?: me)?|order|what's|what is) )?my usual(?: order)?|what do i usually order)(?: (?:from|at) ([a-z0-9' &-]+))?$/.exec(
+      subject,
+    );
+  return match ? { restaurant: match[1] } : { clarify: true };
+}
+
+// Only bypass the model when the entire request maps to a read-only MCP search.
+export function directSearch(message: string, limits: Constraints) {
+  const text = searchSubject(message, limits);
+  if (!text) return;
+  const timed =
+    /^(?:(jain|veg|vegetarian|(?:something )?non[- ]?veg(?:etarian)?) )?(breakfast|lunch|dinner|(?:evening )?snacks?)$/.exec(
+      text,
+    );
+  if (timed) {
+    const period: MealPeriod =
+      timed[2] === 'breakfast' || timed[2] === 'lunch' || timed[2] === 'dinner'
+        ? timed[2]
+        : 'snack';
+    if (timed[1]?.includes('non'))
+      return { meal: true, period, nonvegOnly: true } as const;
+    if (!timed[1] || limits.diet) return { meal: true, period } as const;
+  }
+  if (
+    /^what should i eat(?: (?:right )?now| in this weather)?$/.test(text) ||
+    /^(?:something|meal) for this weather$/.test(text)
+  )
+    return { meal: true, checkCart: true };
   // A profile permits a range of foods. An explicit request narrows this search.
   if (
-    /^(?:something )?non[- ]?veg(?:etarian)?(?: (?:food|meal|dishes|options|breakfast|lunch|dinner))?$/.test(
+    /^(?:something )?non[- ]?veg(?:etarian)?(?: (?:food|meal|dishes|options))?$/.test(
       text,
     )
   )
     return { meal: true, nonvegOnly: true };
   if (
     /^(?:full )?meal$/.test(text) ||
-    (limits.diet &&
-      /^(?:jain|veg|vegetarian) (?:food|meal|breakfast|lunch|dinner)$/.test(
-        text,
-      ))
+    (limits.diet && /^(?:jain|veg|vegetarian) (?:food|meal)$/.test(text))
   )
     return { meal: true };
   const cuisine = cuisinePattern.exec(text);
@@ -196,21 +294,31 @@ export function alternativeReply(message: string, offer?: Offer) {
 // Keep named targets on this search only. An explicit follow-up may change them.
 export function requestedMenu(message: string) {
   const text = message.toLowerCase();
+  const pair = dishAtVenue(message);
+  if (pair)
+    return (r: RestaurantResult, name: string) =>
+      r.name.replace(/ \d+$/, '') === pair.venue &&
+      name.toLowerCase().includes(pair.dish);
   const source = restaurantReference(text);
   const food = source ? text.replace(source[0], '') : text;
   const cuisine = cuisinePattern.exec(food)?.[1];
-  const dish = dishPattern.exec(food)?.[1];
-  if (!source && !cuisine && !dish) return;
+  const rejected = rejectedDishes(message);
+  const dish = [...food.matchAll(new RegExp(dishPattern, 'g'))]
+    .map((m) => m[1])
+    .find((d) => !rejected.some((term) => d.includes(term)));
+  if (!source && !cuisine && !dish && !rejected.length) return;
   return (restaurant: RestaurantResult, name: string) =>
     (!source ||
       [restaurant.name, restaurant.id].some(
         (value) => value.toLowerCase() === source[1],
       )) &&
     (!cuisine || restaurant.cuisine.toLowerCase().startsWith(cuisine)) &&
-    (!dish || name.toLowerCase().includes(dish));
+    (!dish || name.toLowerCase().includes(dish)) &&
+    !rejected.some((term) => name.toLowerCase().includes(term));
 }
 
 export type Constraints = {
+  omit?: string[];
   max?: number;
   maxEta?: number;
   diet?: 'jain' | 'veg';
@@ -218,8 +326,14 @@ export type Constraints = {
   spicy?: boolean;
 };
 
+export type ParsedFilters = Pick<Constraints, 'max' | 'excluded' | 'spicy'>;
+
 // The thread may narrow the saved profile, never relax it.
-export function requestLimits(message: string, previous: Constraints = {}) {
+export function requestLimits(
+  message: string,
+  previous: Constraints = {},
+  parsed: ParsedFilters = {},
+) {
   const normalized = message
     .replace(/\bhalf an hour\b/gi, '30 minutes')
     .replace(/₹\s*(\d[\d,]*)\s*max(?:imum)?\b/gi, 'at most ₹$1');
@@ -229,6 +343,7 @@ export function requestLimits(message: string, previous: Constraints = {}) {
     );
   const max = Math.min(
     previous.max ?? Infinity,
+    parsed.max ?? Infinity,
     price
       ? Number(price[2].replaceAll(',', '')) -
           Number(/under|below|less than/i.test(price[1]))
@@ -243,7 +358,10 @@ export function requestLimits(message: string, previous: Constraints = {}) {
           )
         ? 'veg'
         : previous.diet;
-  const excluded = new Set(previous.excluded ?? []);
+  const excluded = new Set([
+    ...(previous.excluded ?? []),
+    ...(parsed.excluded ?? []),
+  ]);
   let lastExclusion: number | undefined;
   for (const match of message.matchAll(
     /\b(peanuts?|groundnuts?|tree[ _]nuts?|dairy|milk|eggs?|soy|soya|gluten|shellfish)\b/gi,
@@ -259,6 +377,7 @@ export function requestLimits(message: string, previous: Constraints = {}) {
       );
     if (
       inList ||
+      /\bnothing\s+(?:with|containing|that\s+contains)\s+$/i.test(before) ||
       /(?:\bno\b|without|avoid|leave out|steer clear of|allerg(?:ic|y|ies)|exclude|intolerant to|can(?:not|['’]t) (?:have|eat))[^.,;]{0,40}$/i.test(
         before,
       ) ||
@@ -277,9 +396,10 @@ export function requestLimits(message: string, previous: Constraints = {}) {
     eta ? Number(eta[2]) - Number(/under|less than/i.test(eta[1])) : Infinity,
   );
   const wantsSpicy =
-    (previous.spicy || /\bspicy\b/i.test(message)) &&
+    (previous.spicy || parsed.spicy || /\bspicy\b/i.test(message)) &&
     !/(?:\bmilder\b|(?:less|not|mildly|too|non)\W+spicy)/i.test(message);
   const constraints = {
+    omit: previous.omit,
     max: Number.isFinite(max) ? max : undefined,
     maxEta: Number.isFinite(maxEta) ? maxEta : undefined,
     diet,
@@ -291,6 +411,7 @@ export function requestLimits(message: string, previous: Constraints = {}) {
     constraints,
     accepts: (d: Choice) =>
       safe(d) &&
+      !constraints.omit?.some((term) => d.name.toLowerCase().includes(term)) &&
       d.price <= max &&
       d.eta_minutes <= maxEta &&
       (!wantsSpicy || d.spice_level >= 4),

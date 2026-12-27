@@ -4,6 +4,22 @@
 @import 'tailwindcss' source(none);
 @source './**/*.tsx';
 
+@media (prefers-reduced-motion: no-preference) {
+  .reply-arrival {
+    animation: reply-arrival 280ms ease-out;
+  }
+  @keyframes reply-arrival {
+    from {
+      opacity: 0;
+      transform: translateY(5px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
 @theme {
   --font-sans: 'DM Sans Variable', system-ui, sans-serif;
   --font-display: 'Fraunces Variable', Georgia, serif;
@@ -21,6 +37,9 @@
   }
   button:enabled {
     cursor: pointer;
+  }
+  [role='alert'] {
+    overflow-wrap: anywhere;
   }
   :focus-visible {
     outline: 3px solid var(--color-leaf);

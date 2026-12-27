@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { GeminiService } from './gemini.js';
 
 describe('Gemini', () => {
@@ -12,6 +14,17 @@ describe('Gemini', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it('starts the verification command in plain Node without spending quota', () => {
+    // Vitest transforms syntax that Node must be able to strip on its own.
+    const entry = fileURLToPath(new URL('./gemini.ts', import.meta.url));
+    const result = spawnSync(process.execPath, [entry], {
+      encoding: 'utf8',
+      env: { ...process.env, GEMINI_API_KEY: '' },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('GEMINI_API_KEY is missing');
   });
 
   it('does not need a key until generation', async () => {

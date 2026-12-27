@@ -11,25 +11,47 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../../components/ui/Button';
+import type { Preview } from '../chat/chat';
+import { Approval } from './Approval';
+import { RequestError } from '../../lib/request';
 import type { Cart } from './cart';
 
 const price = (amount: number) => '₹' + amount.toLocaleString('en-IN');
 
+function Balance({ left }: { left: number }) {
+  return (
+    <span className={left < 0 ? 'text-terracotta' : 'text-leaf'}>
+      {price(Math.abs(left))} {left < 0 ? 'over budget' : 'left'}
+    </span>
+  );
+}
+
 type Actions = {
   disabled: boolean;
-  reviewing: boolean;
+  approval?: Preview;
   onSend: (message: string) => void;
 };
 
 export function CartPanel({
   query,
-  reviewing,
+  chatMax,
+  historyReady,
+  approval,
   disabled,
   onSend,
-}: Actions & { query: UseQueryResult<Cart> }) {
+}: Actions & {
+  query: UseQueryResult<Cart>;
+  chatMax?: number;
+  historyReady: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const cart = query.isSuccess ? query.data : null;
   const count = cart?.items.reduce((sum, item) => sum + item.quantity, 0);
+  // Don't show the full profile allowance while the chat limit is loading.
+  const budget =
+    cart && historyReady
+      ? Math.max(0, Math.min(cart.budget, chatMax ?? cart.budget))
+      : undefined;
   const blocked = cart && cart.items.length > 0 && !cart.checkout_ready;
   return (
     <section
@@ -50,11 +72,19 @@ export function CartPanel({
           aria-expanded={expanded}
           aria-controls="cart-details"
           onClick={() => setExpanded(!expanded)}
-          className="flex min-h-12 grow items-center gap-2 text-sm font-semibold lg:hidden"
+          className="flex min-h-12 min-w-0 grow items-center gap-2 text-sm font-semibold lg:hidden"
         >
           <span className="mr-auto">Your cart{count ? ` · ${count}` : ''}</span>
-          {blocked && <span className="text-terracotta">Review</span>}
-          {cart && !expanded && !blocked && <span>{price(cart.total)}</span>}
+          {cart && !expanded && (
+            <span className="flex flex-col text-right text-xs tabular-nums">
+              {blocked ? (
+                <span className="text-terracotta">Review</span>
+              ) : (
+                price(cart.total)
+              )}
+              {budget !== undefined && <Balance left={budget - cart.total} />}
+            </span>
+          )}
           <ChevronDown
             size={18}
             aria-hidden
@@ -83,7 +113,9 @@ export function CartPanel({
       )}
       {query.isError && (
         <p role="alert" className="pb-4 text-sm">
-          Couldn’t load your cart.{' '}
+          {query.error instanceof RequestError
+            ? query.error.message
+            : 'Couldn’t load your cart.'}{' '}
           <button
             type="button"
             onClick={() => void query.refetch()}
@@ -97,12 +129,10 @@ export function CartPanel({
         {cart && (
           <CartContents
             cart={cart}
-            reviewing={reviewing}
+            budget={budget}
+            approval={approval}
             disabled={disabled || query.isFetching}
-            onSend={(message) => {
-              if (message === 'checkout') setExpanded(false);
-              onSend(message);
-            }}
+            onSend={onSend}
           />
         )}
       </div>
@@ -112,10 +142,19 @@ export function CartPanel({
 
 function CartContents({
   cart,
+  budget,
   disabled,
-  reviewing,
+  approval,
   onSend,
-}: Actions & { cart: Cart }) {
+}: Actions & { cart: Cart; budget?: number }) {
+  const summary = budget !== undefined && (
+    <p className="mt-1 flex w-full flex-wrap justify-between gap-x-2 font-semibold tabular-nums">
+      <span>
+        {budget < cart.budget ? 'Chat limit' : 'Budget'} {price(budget)}
+      </span>
+      <Balance left={budget - cart.total} />
+    </p>
+  );
   if (!cart.items.length)
     return (
       <div className="flex flex-col items-center gap-2 border-t border-dashed border-sand py-7 text-center text-sm text-coffee/75">
@@ -128,7 +167,7 @@ function CartContents({
         <p className="text-base font-semibold text-coffee">
           Your cart is empty
         </p>
-        <p>Added dishes will appear here.</p>
+        {summary}
       </div>
     );
   return (
@@ -167,7 +206,8 @@ function CartContents({
                     disabled ||
                     !!item.restriction ||
                     item.quantity >= 99 ||
-                    cart.total + item.subtotal / item.quantity > cart.budget
+                    budget === undefined ||
+                    cart.total + item.subtotal / item.quantity > budget
                   }
                   onClick={() =>
                     onSend(`Set ${item.dish_id} to ${item.quantity + 1}`)
@@ -198,16 +238,23 @@ function CartContents({
       <p className="flex justify-between border-t border-dashed border-sand pt-4 text-lg font-bold">
         Total <span>{price(cart.total)}</span>
       </p>
-      {cart.checkout_ready ? (
+      {summary}
+      {cart.checkout_ready && budget !== undefined && cart.total <= budget ? (
         <>
           <p className="mt-2 flex items-center gap-2 text-leaf">
             <Clock3 size={16} aria-hidden /> Estimated delivery in{' '}
             {cart.eta_minutes} min
           </p>
-          {reviewing ? (
-            <p className="mt-3 font-semibold text-terracotta">
-              Awaiting your approval in chat
-            </p>
+          {approval ? (
+            <div className="mt-3">
+              <Approval
+                inCart
+                total={approval.cart.total}
+                second={approval.second}
+                disabled={disabled}
+                submit={onSend}
+              />
+            </div>
           ) : (
             <Button
               className="mt-4 w-full"
@@ -218,13 +265,11 @@ function CartContents({
             </Button>
           )}
         </>
-      ) : (
+      ) : budget !== undefined && cart.total <= budget ? (
         <p className="mt-2 font-semibold text-terracotta">
-          {cart.total > cart.budget
-            ? `${price(cart.total - cart.budget)} over budget`
-            : 'Review your cart before checkout'}
+          Review your cart before checkout
         </p>
-      )}
+      ) : null}
     </div>
   );
 }

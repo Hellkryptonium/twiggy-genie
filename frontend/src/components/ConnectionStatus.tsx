@@ -1,17 +1,26 @@
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { checkHealth } from '../lib/health';
+import { offline } from '../lib/request';
 
 export function ConnectionStatus() {
   const [connected, setConnected] = useState<boolean>();
 
   async function check() {
+    if (offline()) return setConnected(false);
     setConnected(undefined);
-    setConnected(await checkHealth().catch(() => false));
+    const healthy = await checkHealth().catch(() => false);
+    setConnected(healthy && !offline());
   }
 
   useEffect(() => {
     void check();
+    window.addEventListener('offline', check);
+    window.addEventListener('online', check);
+    return () => {
+      window.removeEventListener('offline', check);
+      window.removeEventListener('online', check);
+    };
   }, []);
 
   return (

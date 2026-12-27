@@ -18,6 +18,9 @@ describe('Bounded conversational replies', () => {
     ['Thanks a lot', 'THANKS'],
     ['Help me choose', 'COMPARE'],
     ['What are my preferences?', 'PREFERENCES'],
+    ['Show my orders', 'ORDERS'],
+    ['Recent orders?', 'ORDERS'],
+    ['My orders', 'ORDERS'],
   ])('recognizes a complete social turn: %s', (message, topic) => {
     expect(quickTopic(message)).toBe(topic);
   });
@@ -27,6 +30,7 @@ describe('Bounded conversational replies', () => {
       'Hi, find a dosa',
       'help me order dinner',
       'thanks, remove it',
+      'show my orders and add a dosa',
       'yes',
       'what do u think I should eat',
     ])

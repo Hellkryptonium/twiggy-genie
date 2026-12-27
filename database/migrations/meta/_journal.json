@@ -29,6 +29,27 @@
       "when": 1797979829512,
       "tag": "0003_genie_history",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798331754461,
+      "tag": "0004_shared_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798333310553,
+      "tag": "0005_demo_expiry",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798378184402,
+      "tag": "0006_cart_limits",
+      "breakpoints": true
     }
   ]
 }

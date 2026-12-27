@@ -55,7 +55,7 @@ describe('Direct MCP browsing', () => {
       .expect(200);
   const send = async (message: string) =>
     (await web.post('/api/genie/chat').send({ message }).expect(200)).body;
-  it('restricts an explicit non-veg meal to nonveg rows before ranking and on more', async () => {
+  it('shows all 18 Delhi listings once without relaxing the non-veg request or profile', async () => {
     const other = request.agent(app.getHttpServer());
     const secondEmail = randomUUID() + '@example.com';
     try {
@@ -76,17 +76,42 @@ describe('Direct MCP browsing', () => {
           address: 'Test',
         })
         .expect(200);
-      const results = await send('something non veg');
-      expect(results.status).toBe('MATCHES');
-      expect(results.dishes.length).toBeGreaterThan(0);
-      const more = await send('more');
-      for (const dish of [...results.dishes, ...more.dishes]) {
-        expect(dish.veg_type).toBe('nonveg');
-        expect(dish.price).toBeLessThanOrEqual(300);
-        expect(dish.allergens).not.toContain('dairy');
-        expect(dish.allergens).not.toContain('tree_nut');
-        expect(dish.allergens).not.toContain('gluten');
+      const ids = new Set<string>();
+      const names = new Set<string>();
+      for (let page = 0; page < 6; page++) {
+        const turn = await send(page ? 'Show more' : 'something non veg');
+        expect(turn).toMatchObject({
+          status: 'MATCHES',
+          trace: [{ name: 'search_restaurants', ok: true }],
+          usage: [],
+        });
+        expect(turn.can_show_more).toBe(page < 5);
+        if (page) expect(turn.reply).toContain('other versions');
+        expect(turn.dishes).toHaveLength(3);
+        for (const dish of turn.dishes) {
+          expect(ids.has(dish.id)).toBe(false);
+          ids.add(dish.id);
+          names.add(dish.name.split(' (')[0]);
+          expect(dish.veg_type).toBe('nonveg');
+          expect(dish.price).toBeLessThanOrEqual(300);
+          expect(dish.allergens).not.toContain('dairy');
+          expect(dish.allergens).not.toContain('tree_nut');
+          expect(dish.allergens).not.toContain('gluten');
+        }
+        expect(names.size).toBe(3);
       }
+      expect(await send('more')).toMatchObject({
+        status: 'UNAVAILABLE',
+        dishes: [],
+        usage: [],
+      });
+      const state = (await other.get('/api/genie/history')).body;
+      expect(state).toMatchObject({ pending: null, cart: { items: [] } });
+      expect(state.turns[0].can_show_more).toBe(true);
+      expect(state.turns[1].dishes).toHaveLength(3);
+      expect((await send('something non veg')).dishes).toEqual(
+        state.turns[0].dishes,
+      );
       await other
         .put('/api/profile')
         .send({
@@ -97,7 +122,9 @@ describe('Direct MCP browsing', () => {
           address: 'Test',
         })
         .expect(200);
+      expect((await send('more')).dishes).toEqual([]);
       expect((await send('Show me non-vegetarian food')).dishes).toEqual([]);
+      expect(model).not.toHaveBeenCalled();
     } finally {
       await app
         .get(Database)
@@ -117,6 +144,20 @@ describe('Direct MCP browsing', () => {
       await profile('veg');
       const meal = await send('A vegetarian dinner without dairy under 350');
       const options = await send('Find a dosa');
+      // At this price only two Bengaluru restaurants have eligible dosas.
+      expect(
+        options.dishes
+          .slice(0, 2)
+          .map((d: { restaurant_name: string }) => d.restaurant_name),
+      ).toEqual(['Chaat Hub 1', 'Sweet Corner 85']);
+      expect(
+        new Set(
+          options.dishes.map(
+            (d: { restaurant_id: string; name: string }) =>
+              d.restaurant_id + ':' + d.name,
+          ),
+        ).size,
+      ).toBe(3);
       const names = new Set<string>();
       for (const dish of meal.dishes) {
         const restaurant = restaurants.find((r) => r.id === dish.restaurant_id);

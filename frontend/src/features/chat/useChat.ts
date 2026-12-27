@@ -4,7 +4,9 @@ import { sessionQuery } from '../auth/session';
 import { cartQuery, type Cart } from '../cart/cart';
 import {
   ChatError,
+  OfflineChatError,
   historyQuery,
+  isApproval,
   sendChat,
   type Preview,
   type Turn,
@@ -60,7 +62,8 @@ export function useChat(profileId: string) {
     mutationFn: async (message: string) => {
       const controller = new AbortController();
       stream.current = controller;
-      const replyTo = /^(yes|no)[.!]?$/i.test(message) ? active?.id : undefined;
+      const replyTo =
+        isApproval(message) || /^no[.!]?$/i.test(message) ? active : undefined;
       setPreview(undefined);
       setLive({ message, reply: '', trace: [] });
       return sendChat(profileId, message, replyTo, controller.signal, setLive);
@@ -77,7 +80,8 @@ export function useChat(profileId: string) {
       }
     },
     onError: async (error) => {
-      if (stream.current?.signal.aborted) return;
+      if (stream.current?.signal.aborted || error instanceof OfflineChatError)
+        return;
       if (
         error instanceof ChatError &&
         [401, 404, 409].includes(error.status ?? 0)
@@ -85,19 +89,57 @@ export function useChat(profileId: string) {
         await client.invalidateQueries({ queryKey: sessionQuery.queryKey });
       if (!stream.current?.signal.aborted) await history.refetch();
     },
-    onSettled: () => {
+    onSettled: (_result, error, message) => {
       stream.current = null;
       setLive(undefined);
+      if (error instanceof OfflineChatError) return;
+      // Placement can commit even if the final chat response never arrives.
+      if (isApproval(message))
+        void client.invalidateQueries({
+          queryKey: ['recent-orders', profileId],
+        });
       void client.invalidateQueries({
         queryKey: cartQuery(profileId).queryKey,
       });
     },
   });
 
-  const busy = send.isPending || !!live;
+  const clear = useMutation({
+    retry: false,
+    networkMode: 'always',
+    mutationFn: async () => {
+      setPreview(undefined);
+      const response = await fetch('/api/genie/history', {
+        method: 'DELETE',
+        headers: { 'X-Profile-Id': profileId },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!response.ok) throw new Error('Couldn’t clear chat.');
+    },
+    onSuccess: () => {
+      send.reset();
+      client.setQueryData(historyQuery(profileId).queryKey, []);
+    },
+    onError: () => history.refetch(),
+  });
+  const busy = send.isPending || clear.isPending || !!live;
   const disabled = busy || !history.isSuccess;
   function submit(message: string) {
-    if (!disabled && !stream.current) send.mutate(message);
+    if (!disabled && !stream.current) {
+      clear.reset();
+      send.mutate(message);
+    }
   }
-  return { cart, history, turns, live, send, submit, busy, disabled, active };
+  return {
+    cart,
+    history,
+    turns,
+    live,
+    send,
+    submit,
+    busy,
+    disabled,
+    active,
+    clear,
+  };
 }

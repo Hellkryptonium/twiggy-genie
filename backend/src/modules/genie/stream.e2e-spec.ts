@@ -318,6 +318,29 @@ describe('Streaming Genie chat', () => {
     }
   });
 
+  it('keeps the strict chat cap on each turn and clears it on new chat', async () => {
+    const send = async (message: string) => {
+      const response = await api()
+        .post(chat)
+        .set('Cookie', cookie)
+        .accept(accept)
+        .send({ message })
+        .buffer(true)
+        .expect(200);
+      return JSON.parse(response.text.trim().split('\n').at(-1)!);
+    };
+    const search = await send('Find idli under ₹300');
+    expect(search).toMatchObject({ status: 'MATCHES', limits: { max: 299 } });
+    expect((await send('cart')).limits).toEqual({ max: 299 });
+    expect(await send('new chat')).not.toHaveProperty('limits');
+    const { body } = await api().get(history).set('Cookie', cookie).expect(200);
+    expect(
+      body.turns.slice(-3).map((turn: { limits?: object }) => turn.limits),
+    ).toEqual([{ max: 299 }, { max: 299 }, undefined]);
+    expect(body.constraints).toEqual({});
+    expect(body.cart.budget).toBe(1000);
+  });
+
   it('streams the real preview result and never exposes the internal confirmation', async () => {
     const send = async () => {
       const response = await api()

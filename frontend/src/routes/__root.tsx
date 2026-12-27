@@ -11,9 +11,22 @@ import { ConnectionStatus } from '../components/ConnectionStatus';
 import { Button } from '../components/ui/Button';
 import { Account } from '../features/auth/Account';
 import { sessionQuery } from '../features/auth/session';
+import { RequestError } from '../lib/request';
 
 export const Route = createRootRoute({
   component: Layout,
+  errorComponent: () => (
+    <main className="mx-auto max-w-md space-y-4 p-6 text-center">
+      <h1 className="font-display text-2xl font-bold">
+        We couldn’t display this page.
+      </h1>
+      <p role="alert">
+        Reload to see the latest details. If you were checking out, check Recent
+        orders or your group status before trying again.
+      </p>
+      <Button onClick={() => location.reload()}>Reload page</Button>
+    </main>
+  ),
   notFoundComponent: () => (
     <div className="m-auto p-8 text-center">
       <h1 className="mb-4 font-display text-3xl font-bold">Page not found</h1>
@@ -41,7 +54,11 @@ function Layout() {
     if (session.isError)
       return (
         <div className="m-auto space-y-4 text-center">
-          <p role="alert">We couldn’t check your session.</p>
+          <p role="alert">
+            {session.error instanceof RequestError
+              ? session.error.message
+              : 'We couldn’t check your session.'}
+          </p>
           <Button
             disabled={session.isFetching}
             onClick={() => void session.refetch()}

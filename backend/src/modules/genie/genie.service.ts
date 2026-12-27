@@ -18,7 +18,7 @@ import {
 } from '../catalogue/contracts.js';
 import { cartOutput, type Cart } from '../ordering/contracts.js';
 import { Checkout, type CallTool } from './checkout.js';
-import { Conversation, type Context } from './conversation.js';
+import { canShowMore, Conversation, type Context } from './conversation.js';
 import {
   clarify,
   clarifyFirst,
@@ -27,17 +27,25 @@ import {
   quickTopic,
 } from './dialogue.js';
 import { followUp } from './follow-up.js';
+import { hinglish, type Hinglish } from './hinglish.js';
+import { MealClock, mealPeriod, rankMeals } from './meal-time.js';
+import { WeatherService } from './weather.js';
+import { OrderMemory } from './usual.js';
 import {
   type Choice,
   allergyConflict,
+  canRepeatSpicySearch,
   editFor,
   portionOrder,
   pickForCart,
   alternativeReply,
   directSearch,
+  dishAtVenue,
+  rejectedDishes,
   requestedMenu,
   restaurantReference,
   requestLimits,
+  usualRequest,
   needsClarification,
 } from './request.js';
 import type { Profile } from '../identity/profile.js';
@@ -52,6 +60,12 @@ import { GenieTools } from './genie-tools.js';
 
 const discovery = ['search_restaurants', 'get_menu'];
 const maxTools = 12;
+
+const weatherReason = {
+  rain: 'Rain reported',
+  hot: 'Hot weather',
+  cool: 'Cool weather',
+};
 
 type Emit = (
   event:
@@ -71,11 +85,39 @@ function describe(dishes: Choice[]) {
     .join('\n');
 }
 
+function baseName(dish: Pick<Choice, 'name'>) {
+  return dish.name.split(' (')[0].trim().toLowerCase();
+}
+
+// Spread named matches across restaurants. Keep an affordable second choice
+// when switching restaurants would push it down the page.
+function spreadRestaurants(dishes: Choice[]) {
+  const restaurants = new Set<string>();
+  const labels = new Set<string>();
+  const first: Choice[] = [];
+  const rest: Choice[] = [];
+  const repeats: Choice[] = [];
+  for (const dish of dishes) {
+    // Different catalogue IDs can have the same title at the same branch.
+    const label = dish.restaurant_id + ':' + dish.name;
+    if (labels.has(label)) {
+      repeats.push(dish);
+      continue;
+    }
+    labels.add(label);
+    (restaurants.has(dish.restaurant_id) ? rest : first).push(dish);
+    restaurants.add(dish.restaurant_id);
+  }
+  if (first.length > 1 && rest.length && rest[0].price < first[1].price)
+    first.splice(1, 0, rest.shift()!);
+  return first.concat(rest, repeats);
+}
+
 // Keep the highest-ranked variant of each base dish for broad searches.
-function distinctDishes(matches: Choice[]) {
-  const names = new Set<string>();
+function distinctDishes(matches: Choice[], shown: string[] = []) {
+  const names = new Set(shown);
   return matches.filter((d) => {
-    const base = d.name.split(' (')[0].trim().toLowerCase();
+    const base = baseName(d);
     if (names.has(base)) return false;
     names.add(base);
     return true;
@@ -154,8 +196,26 @@ export class GenieService {
     @Inject(GenieTools) private readonly tools: GenieTools,
     @Inject(GeminiService) private readonly gemini: GeminiService,
     @Inject(Conversation) private readonly conversation: Conversation,
+    @Inject(OrderMemory) private readonly memory: OrderMemory,
+    @Inject(MealClock) private readonly clock: MealClock,
+    @Inject(WeatherService) private readonly weather: WeatherService,
   ) {
     this.checkout = new Checkout(conversation);
+  }
+
+  clear(req: Request) {
+    return this.tools.withClient(req, async (_client, profile) => {
+      if (req.get('X-Profile-Id') !== profile.id || this.active.has(profile.id))
+        throw new ConflictException(
+          'Check the current chat before clearing it',
+        );
+      this.active.add(profile.id);
+      try {
+        await this.conversation.clear(profile.id);
+      } finally {
+        this.active.delete(profile.id);
+      }
+    });
   }
 
   history(req: Request) {
@@ -185,6 +245,7 @@ export class GenieService {
           emit?.({ type: 'start' });
           const recent = await this.conversation.recent(profile.id, 4);
           const previous = recent.at(-1)?.context;
+          const hindi = hinglish(message);
           const browse = reply_to
             ? undefined
             : alternativeReply(message, previous?.offerAlternatives);
@@ -194,25 +255,31 @@ export class GenieService {
             browse && 'previousMax' in browse
               ? { ...previous?.constraints, max: browse.previousMax }
               : previous?.constraints,
+            hindi && 'filters' in hindi ? hindi.filters : undefined,
           );
           const context: Context = {
             constraints: limits.constraints,
             choices: previous?.choices ?? [],
             question: previous?.question,
             moreQuery: previous?.moreQuery,
+            offerReplacement: previous?.offerReplacement,
           };
           const boundary = recent.findLastIndex(
             (t) => t.status === 'PLACED' || t.status === 'RESET',
           );
-          const history: Content[] = recent.slice(boundary + 1).flatMap((t) => [
-            { role: 'user', parts: [{ text: t.message }] },
-            { role: 'model', parts: [{ text: t.reply }] },
-          ]);
+          const history: Content[] = recent
+            .slice(boundary + 1)
+            .filter((t) => !usualRequest(t.message, t.context.constraints))
+            .flatMap((t) => [
+              { role: 'user', parts: [{ text: t.message }] },
+              { role: 'model', parts: [{ text: t.reply }] },
+            ]);
           const result = await this.run(
             client,
             profile,
             session,
             message,
+            hindi,
             limits,
             context,
             history,
@@ -222,6 +289,12 @@ export class GenieService {
             disconnected,
             req.res?.getHeader('X-Request-Id')?.toString(),
           );
+          // Placement commits before the transcript write. Keep a reference if that write fails.
+          if (result.status === 'PLACED')
+            this.logger.log({
+              requestId: req.res?.get('X-Request-Id'),
+              code: 'ORDER_PLACED',
+            });
           // Send only the resolved reply, never SDK parts or private signatures.
           if (emit)
             for (const text of result.reply.split(/(?<=\n)/))
@@ -234,8 +307,17 @@ export class GenieService {
           if (['UNAVAILABLE', 'DECLINED', 'PREVIEW'].includes(result.status))
             context.choices = [];
           if (result.status !== 'CLARIFY') delete context.question;
-          await this.conversation.record(profile.id, message, result, context);
-          return result;
+          const display = await this.conversation.record(
+            profile.id,
+            message,
+            result,
+            context,
+          );
+          return {
+            ...result,
+            limits: display,
+            can_show_more: canShowMore(result.status, context),
+          };
         } finally {
           this.active.delete(profile.id);
         }
@@ -249,6 +331,7 @@ export class GenieService {
     profile: Profile,
     session: string,
     message: string,
+    hindi: Hinglish | undefined,
     limits: ReturnType<typeof requestLimits>,
     context: Context,
     history: Content[],
@@ -280,8 +363,12 @@ export class GenieService {
       status = 'CLARIFY',
     ) => ({
       status,
-      reply,
+      reply:
+        hindi && status === 'MATCHES'
+          ? 'Ye options hain. Kaunsa chahiye?\n' + reply
+          : reply,
       dishes,
+      weather_used: status === 'MATCHES' ? context.weatherUsed : undefined,
       trace,
       usage,
     });
@@ -298,20 +385,52 @@ export class GenieService {
       const result = await client
         .callTool({ name, arguments: args }, undefined, { signal })
         .catch(() => {
+          this.logger.warn({ requestId, code: 'TOOL_UNAVAILABLE', tool: name });
           emit?.({ type: 'tool', name, ok: false });
           throw new ServiceUnavailableException(
             'Tool unavailable. Check your cart before retrying.',
           );
         });
       trace.push({ name, ok: !result.isError });
+      if (result.isError)
+        this.logger.warn({ requestId, code: 'TOOL_FAILED', tool: name });
       emit?.({ type: 'tool', name, ok: !result.isError });
       return result.isError ? undefined : result.structuredContent;
     };
-    const confirmation = browse
-      ? undefined
-      : await this.checkout.respond(session, call, message, replyTo);
+    const wantsReplacement =
+      !replyTo &&
+      (context.offerReplacement || context.question?.action.kind === 'swap') &&
+      /^yes[.!]?$/i.test(message);
+    delete context.offerReplacement;
+    const confirmation =
+      browse || wantsReplacement
+        ? undefined
+        : await this.checkout.respond(session, call, message, replyTo);
     if (confirmation && confirmation.status !== 'DECLINED')
       return { ...confirmation, trace, usage };
+    if (hindi?.kind === 'decline')
+      return answer(
+        'Theek hai, order place nahi hua. Cart mein koi badlav nahi kiya.',
+        [],
+        'DECLINED',
+      );
+    if (hindi?.kind === 'clarify') {
+      context.choices = [];
+      delete context.question;
+      return answer(hindi.reply);
+    }
+    if (hindi?.kind === 'exclude') {
+      context.choices = [];
+      delete context.moreQuery;
+      const tags = limits.constraints.excluded.map((tag) =>
+        tag.replace('_', ' '),
+      );
+      return answer(
+        `Theek hai, ${tags.join(', ')} wali dishes nahi dikhaunga. Aap kya khana chahenge?`,
+        [],
+        'CHAT',
+      );
+    }
     if (confirmation && !replyTo) {
       return answer(
         'Okay, I won’t change or add anything. Your cart is unchanged.',
@@ -331,6 +450,7 @@ export class GenieService {
     };
     const { max, diet, excluded, maxEta, spicy } = limits.constraints;
     const budget = Math.min(profile.budget, max ?? Infinity);
+    const localPeriod = mealPeriod(this.clock.now());
     const filters = {
       diet,
       allergens: excluded,
@@ -346,18 +466,15 @@ export class GenieService {
         cuisine,
         meal,
         nonvegOnly,
-      }: {
-        dish?: string;
-        restaurant?: string;
-        cuisine?: string;
-        meal?: boolean;
-        nonvegOnly?: boolean;
-      } = {},
+        ceiling,
+      }: NonNullable<Context['moreQuery']> = {},
     ) => {
-      const available = cartForAddition
-        ? Math.max(0, budget - cartForAddition.total)
-        : budget;
-      if (cartForAddition && available < 1) return { dishes: [] };
+      const available = Math.min(
+        ceiling ?? Infinity,
+        cartForAddition ? Math.max(0, budget - cartForAddition.total) : budget,
+      );
+      if (cartForAddition && available < 1)
+        return { dishes: [], warning: undefined };
       const result = await call('search_restaurants', {
         ...filters,
         nonveg_only: nonvegOnly,
@@ -386,6 +503,49 @@ export class GenieService {
       );
       return { dishes, warning: budget_warning };
     };
+    const rankSuggestions = (
+      dishes: Choice[],
+      query: NonNullable<Context['moreQuery']>,
+      quantity = 1,
+    ) => {
+      const { dish, period, weather, shown = {} } = query;
+      const hint = weather?.city === profile.city ? weather.hint : undefined;
+      const ranked = period
+        ? rankMeals(dishes, period, hint)
+        : { dishes, preferred: false, weather: undefined };
+      if (ranked.weather) context.weatherUsed = true;
+      const remaining = ranked.dishes.filter(
+        (d) => !Object.hasOwn(shown, d.id),
+      );
+      const candidates = dish
+        ? remaining
+        : distinctDishes(remaining, Object.values(shown));
+      const fresh =
+        dish || (!period && limits.constraints.omit?.length)
+          ? spreadRestaurants(candidates)
+          : candidates;
+      // Once the base names run out, mix versions before repeating a name on a page.
+      const variants = !fresh.length && remaining.length > 0;
+      const first = variants ? distinctDishes(remaining) : fresh;
+      const page = first.slice(0, 3);
+      if (variants && page.length < 3)
+        page.push(
+          ...remaining
+            .filter((d) => !first.includes(d))
+            .slice(0, 3 - page.length),
+        );
+      for (const d of page) shown[d.id] = baseName(d);
+      context.moreQuery = {
+        ...query,
+        shown,
+        hasMore: remaining.length > page.length,
+      };
+      return {
+        ...ranked,
+        variants,
+        dishes: page.map((d) => (quantity === 1 ? d : { ...d, quantity })),
+      };
+    };
     const askQuantity = (warning: BudgetWarning, dish?: string) => ({
       ...unavailable(
         `For ${warning.quantity} × ${dish ?? 'a dish'} in ${profile.city}, ${warning.message}`,
@@ -396,16 +556,14 @@ export class GenieService {
     // A reply to a search question can only browse. Checkout needs its own reply ID.
     if (browse) {
       const { quantity, query } = browse;
-      context.moreQuery = query ? { dish: query } : undefined;
       const results = await search(quantity, { dish: query });
       if (!results) return stop();
       if (results.warning) return askQuantity(results.warning, query);
-      const previous = new Set(context.choices.map((dish) => dish.id));
-      const ranked = query ? results.dishes : distinctDishes(results.dishes);
-      const dishes = ranked
-        .filter((dish) => !previous.has(dish.id))
-        .slice(0, 3)
-        .map((d) => ({ ...d, quantity }));
+      const { dishes } = rankSuggestions(
+        results.dishes,
+        { dish: query },
+        quantity,
+      );
       return dishes.length
         ? answer(describe(dishes), dishes, 'MATCHES')
         : answer(
@@ -413,33 +571,59 @@ export class GenieService {
           );
     }
     if (
-      context.choices.length &&
       /^(?:more|show more|other (?:dishes|options)|alternatives)[.!]?$/i.test(
         message.trim(),
       )
     ) {
-      const previous = new Set(context.choices.map((dish) => dish.id));
-      const moreQuery = context.moreQuery ?? {};
+      const moreQuery = context.moreQuery;
+      if (!moreQuery || !context.choices.length)
+        return answer(
+          'Which dish or cuisine should I look for within your limits?',
+        );
+      // Older conversations and restaurant-specific usuals have just the last cards.
+      moreQuery.shown ??= Object.fromEntries(
+        context.choices.map((d) => [d.id, baseName(d)]),
+      );
       const quantity = context.choices[0].quantity ?? 1;
       const results = await search(quantity, moreQuery);
       if (!results) return stop();
-      const ranked = moreQuery.dish
-        ? results.dishes
-        : distinctDishes(results.dishes);
-      const dishes = ranked
-        .filter((dish) => !previous.has(dish.id))
-        .slice(0, 3)
-        .map((dish) => (quantity === 1 ? dish : { ...dish, quantity }));
-      return dishes.length
-        ? answer(describe(dishes), dishes, 'MATCHES')
-        : answer(
-            'I couldn’t find additional dishes within your limits. Which preference would you like to review?',
-            [],
-            'UNAVAILABLE',
-          );
+      if (results.warning) return askQuantity(results.warning, moreQuery.dish);
+      const { dishes, variants } = rankSuggestions(
+        results.dishes,
+        moreQuery,
+        quantity,
+      );
+      if (
+        !dishes.length &&
+        (moreQuery.dish || moreQuery.cuisine || moreQuery.restaurant)
+      )
+        return unavailable(
+          'I couldn’t find more matches for this search. Would you like to browse other dishes within your limits?',
+          { quantity },
+        );
+      if (!dishes.length)
+        return answer(
+          'I couldn’t find more matches for this search within your limits. Which dish should I try next?',
+          [],
+          'UNAVAILABLE',
+        );
+      const lead = variants
+        ? 'Here are other versions of the dishes I found, still within your limits.\n'
+        : '';
+      return answer(lead + describe(dishes), dishes, 'MATCHES');
     }
-    const suggestReplacement = async (cart: Cart, declined: boolean) => {
-      const prefix = declined ? 'No order placed. Your cart is unchanged.' : '';
+    const offerSwap = (question: string) => {
+      context.offerReplacement = true;
+      return answer(question);
+    };
+    const suggestReplacement = async (
+      cart: Cart,
+      declined: boolean,
+      cheaper = declined,
+    ) => {
+      const prefix = declined
+        ? 'No order placed. Your cart is unchanged. '
+        : '';
       const remaining = Math.max(0, budget - cart.total);
       const allowance =
         cart.total <= budget
@@ -450,7 +634,7 @@ export class GenieService {
           status: declined ? 'DECLINED' : 'CLARIFY',
           reply:
             prefix +
-            ` ${allowance} Tell me which item you’d like to change; I won’t remove anything without asking.`,
+            `${allowance} Tell me which item you’d like to change. I won’t remove anything without asking.`,
           trace,
           usage,
         };
@@ -464,12 +648,13 @@ export class GenieService {
           status: declined ? 'DECLINED' : 'CLARIFY',
           reply:
             prefix +
-            ` ${allowance} I couldn’t check replacement dishes, so your cart is unchanged.`,
+            `${allowance} I couldn’t check replacement dishes, so your cart is unchanged.`,
           trace,
           usage,
         };
 
       const { restaurant } = menuOutput.parse(menu);
+      const prior = cheaper && !declined ? context.moreQuery?.shown : undefined;
       const replacement = restaurant.dishes
         .filter((dish) => {
           const total = cart.total - item.subtotal + item.quantity * dish.price;
@@ -481,11 +666,16 @@ export class GenieService {
               restaurant_name: restaurant.name,
             }) &&
             total <= budget &&
-            (!declined || total < cart.total)
+            (!cheaper || total < cart.total)
           );
         })
         .sort(
           (a, b) =>
+            Number(!!prior?.[b.id]) - Number(!!prior?.[a.id]) ||
+            (cheaper && !declined
+              ? Number(baseName(b) === baseName(item)) -
+                Number(baseName(a) === baseName(item))
+              : 0) ||
             a.price - b.price ||
             b.rating - a.rating ||
             a.id.localeCompare(b.id),
@@ -502,7 +692,7 @@ export class GenieService {
           status: declined ? 'DECLINED' : 'CLARIFY',
           reply:
             prefix +
-            ` ${allowance} I couldn’t find another eligible dish at ${restaurant.name}. Your cart is unchanged; I won’t switch restaurants unless you ask.`,
+            `${allowance} I couldn’t find another eligible dish at ${restaurant.name}. Your cart is unchanged. I won’t switch restaurants unless you ask.`,
           trace,
           usage,
         };
@@ -516,11 +706,32 @@ export class GenieService {
       };
       delete context.offerAlternatives;
       return answer(
-        `${prefix} ${allowance} Would you like to replace ${item.name} with this option? Choose “first one” to confirm.\n${describe(replacement)}`,
+        `${prefix}${allowance} Would you like to replace ${item.name} with this option? Choose “first one” to confirm.\n${describe(replacement)}`,
         replacement,
         'CLARIFY',
       );
     };
+    if (
+      wantsReplacement ||
+      /^(?:replace|swap)(?: it)?[.!]?$/i.test(message) ||
+      (/\b(?:cheaper|less expensive)\b/i.test(message) &&
+        /\b(?:instead|replace|swap|scratch that)\b/i.test(message))
+    ) {
+      const current = await call('view_cart');
+      if (!current) return stop();
+      const cart = cartOutput.parse(current);
+      if (!cart.items.length)
+        return answer('Your cart is empty. Which dish should I look for?');
+      if (context.question?.action.kind === 'swap')
+        return answer(
+          'Which replacement would you like? Choose a numbered option or name a dish.',
+        );
+      return suggestReplacement(
+        cart,
+        false,
+        /\b(?:cheaper|less expensive)\b/i.test(message),
+      );
+    }
     if (confirmation?.status === 'DECLINED') {
       const current = await call('view_cart');
       return current
@@ -562,17 +773,103 @@ export class GenieService {
         return { ...answer('Your cart is empty.', [], 'CART'), cart: updated };
       return preview();
     };
+    // A comparison still refers to the displayed page, even after Gemini
+    // identifies the topic and the model path has cleared the old search.
+    const displayedSearch = context.moreQuery;
+    const compare = () => {
+      if (context.choices.length > 1) {
+        context.compared = true;
+        context.moreQuery = displayedSearch;
+      }
+      return answer(clarify(profile, context));
+    };
     const conversation = (topic: string) => {
+      if (topic === 'COMPARE') return compare();
       const reply = explain(topic, profile, context);
-      if (reply)
-        return answer(reply, [], topic === 'COMPARE' ? 'CLARIFY' : 'CHAT');
+      if (reply) return answer(reply, [], 'CHAT');
     };
     const topic = quickTopic(message);
     const local = topic && conversation(topic);
     if (local) return local;
-    const follow = await followUp(message, context, limits, call);
+    const usual = usualRequest(message, limits.constraints);
+    if (usual) {
+      context.choices = [];
+      delete context.question;
+      delete context.moreQuery;
+      if (usual.clarify)
+        return answer(
+          usual.yesterday
+            ? 'I couldn’t verify all those changes to yesterday’s order. Which dish and restrictions should I check?'
+            : 'Could you ask for “my usual” or “my usual from” followed by a restaurant name? You can make changes after reviewing the suggestion.',
+        );
+      const result = await this.memory.suggest(
+        profile,
+        usual.restaurant,
+        limits,
+        call,
+        { yesterday: usual.yesterday, variation: usual.variation },
+      );
+      if ('clarify' in result) return answer(result.clarify);
+      if ('unavailable' in result)
+        return unavailable(
+          result.unavailable +
+            ' Would you like to browse other dishes in your city within your limits?',
+        );
+      const { dish, count, alternatives } = result;
+      if (alternatives)
+        return answer(
+          'You chose ' +
+            dish.name +
+            ' in ' +
+            count +
+            ' orders. Here are ' +
+            usual.variation +
+            ' options from ' +
+            dish.restaurant_name +
+            ' for the same quantity.\n' +
+            describe(alternatives),
+          alternatives,
+          'MATCHES',
+        );
+      if (usual.yesterday)
+        return answer(
+          'Here’s yesterday’s dish at today’s price.\n' + describe([dish]),
+          [dish],
+          'MATCHES',
+        );
+      if (usual.restaurant)
+        context.moreQuery = { restaurant: dish.restaurant_name };
+      return answer(
+        `You picked this dish in ${count} orders. Here’s the same quantity as last time at today’s price.\n${describe([dish])}`,
+        [dish],
+        'MATCHES',
+      );
+    }
+    if (hindi?.kind === 'search') delete context.question;
+    const follow =
+      hindi?.kind === 'search'
+        ? undefined
+        : await followUp(
+            hindi?.kind === 'follow' ? hindi.command : message,
+            context,
+            limits,
+            call,
+            !!hindi,
+          );
     if (follow) {
-      if ('tool' in follow) return mutate(follow.tool, follow.args);
+      if ('tool' in follow) {
+        const result = await mutate(follow.tool, follow.args);
+        if (hindi && result.status === 'PREVIEW') {
+          const lead =
+            follow.tool === 'update_cart_item' &&
+            typeof follow.args.quantity === 'number'
+              ? `Quantity ${follow.args.quantity} kar di hai.`
+              : 'Cart update ho gaya. Order check kar lijiye.';
+          return { ...result, reply: lead + '\n' + result.reply };
+        }
+        return result;
+      }
+      if (follow.status === 'UNCHANGED') return preview();
       return answer(follow.reply, [], follow.status);
     }
     if (pickForCart(message)) {
@@ -593,7 +890,86 @@ export class GenieService {
         quantity: 1,
       });
     }
-    const order = portionOrder(message);
+    const order = hindi ? undefined : portionOrder(message);
+    const pair = dishAtVenue(message);
+    if (pair) {
+      const result = await call('search_restaurants', {
+        query: pair.venue,
+        ...filters,
+      });
+      if (!result) return stop();
+      const branches = searchOutput
+        .parse(result)
+        .restaurants.filter((r) => r.name.replace(/ \d+$/, '') === pair.venue);
+      if (!branches.length)
+        return unavailable(
+          'I couldn’t find an eligible ' +
+            pair.venue +
+            ' menu in ' +
+            profile.city +
+            '. Would you like to try other restaurants within your limits?',
+        );
+      if (branches.length > 1)
+        return answer(
+          'Which branch do you mean? ' + branches.map((r) => r.name).join(', '),
+        );
+      const menu = await call('get_menu', { restaurant_id: branches[0].id });
+      if (!menu) return stop();
+      const options = choices(
+        [menuOutput.parse(menu).restaurant],
+        requestedMenu(message),
+      )
+        .filter(limits.accepts)
+        .slice(0, 3);
+      if (!options.length)
+        return unavailable(
+          'I couldn’t find an eligible ' +
+            pair.dish +
+            ' at ' +
+            branches[0].name +
+            '. Would you like to browse alternatives?',
+        );
+      delete context.moreQuery;
+      return answer(describe(options), options, 'MATCHES');
+    }
+    const refine = async (omit: string[], cheaper = false) => {
+      const previous = context.choices;
+      const before = Math.min(...previous.map((d) => d.price));
+      if (cheaper && !previous.length)
+        return answer('Which dish should I compare prices with?');
+      limits.constraints.omit = [
+        ...new Set([...(limits.constraints.omit ?? []), ...omit]),
+      ];
+      context.choices = [];
+      delete context.question;
+      const query = {
+        shown: {
+          ...displayedSearch?.shown,
+          ...Object.fromEntries(previous.map((d) => [d.id, baseName(d)])),
+        },
+        ceiling: cheaper ? before - 1 : undefined,
+      };
+      const result = await search(1, query);
+      if (!result) return stop();
+      const { dishes } = rankSuggestions(result.dishes, query);
+      if (!dishes.length)
+        return unavailable(
+          'I couldn’t find other dishes within your limits. Try a different search?',
+        );
+      const lead = cheaper
+        ? 'These cost less than ₹' + before + '.'
+        : omit.length
+          ? 'I’ve left out ' + omit.join(', ') + '.'
+          : 'Here are some different options.';
+      return answer(lead + '\n' + describe(dishes), dishes, 'MATCHES');
+    };
+    const rejected = rejectedDishes(message);
+    if (
+      rejected.length &&
+      !editFor(message) &&
+      !/\binstead of\b/i.test(message)
+    )
+      return refine(rejected);
     const conflict = allergyConflict(message, [
       ...profile.allergens,
       ...excluded,
@@ -603,16 +979,53 @@ export class GenieService {
         `The menu lists ${conflict.allergen} in ${conflict.dish}, so I can’t suggest or add it. Would you like to see other dishes within your limits?`,
         order ? { quantity: order.quantity } : true,
       );
-    const target = directSearch(message, limits.constraints);
+    const target = directSearch(
+      hindi?.kind === 'search' ? hindi.subject : message,
+      limits.constraints,
+    );
     if (!target && needsClarification(message))
       return answer(clarify(profile, context));
     if (target) {
-      context.moreQuery = target;
-      const matches = (await search(1, target))?.dishes;
-      if (!matches) return stop();
-      const ranked = target.dish ? matches : distinctDishes(matches);
-      const dishes = ranked.slice(0, 3);
-      if (dishes.length) return answer(describe(dishes), dishes, 'MATCHES');
+      const { checkCart, ...query } = target;
+      // A new explicit request can reverse a dislike, never an allergy.
+      if (query.dish && limits.constraints.omit?.length)
+        limits.constraints.omit = limits.constraints.omit.filter(
+          (term) => !query.dish.includes(term),
+        );
+      if (checkCart) {
+        const current = await call('view_cart');
+        if (!current) return stop();
+        const cart = cartOutput.parse(current);
+        if (cart.items.length) return suggestReplacement(cart, false);
+      }
+      // “More” reuses the original preferences, even after a cache refresh.
+      const period = target.meal ? (target.period ?? localPeriod) : undefined;
+      context.moreQuery = { ...query, period };
+      const result = await search(1, context.moreQuery);
+      if (!result) return stop();
+      if (
+        result.dishes.length &&
+        period &&
+        period !== 'late night' &&
+        !target.period
+      ) {
+        const hint = await this.weather.forCity(profile.city);
+        if (hint) context.moreQuery.weather = { city: profile.city, hint };
+      }
+      const ranked = rankSuggestions(result.dishes, context.moreQuery);
+      const dishes = ranked.dishes;
+      if (dishes.length) {
+        let lead = '';
+        if (!hindi && period && ranked.preferred) {
+          if (ranked.weather)
+            lead = `${weatherReason[ranked.weather]} in ${profile.city}. I’d start with ${dishes[0].name.split(' (')[0]} for ${period}. Each option fits your ₹${budget} budget.\n`;
+          else if (target.period)
+            lead = `I put ${period} options first in ${profile.city}. These fit your ₹${budget} budget.\n`;
+          else
+            lead = `It’s ${period} time in ${profile.city}. These fit your ₹${budget} budget.\n`;
+        }
+        return answer(lead + describe(dishes), dishes, 'MATCHES');
+      }
       const { cuisine, dish } = target;
       if (!cuisine && !dish)
         return answer(
@@ -652,10 +1065,8 @@ export class GenieService {
       if (!current) return stop();
       const cart = cartOutput.parse(current);
       if (cart.items.length)
-        return answer(
+        return offerSwap(
           `Your cart totals ₹${cart.total}, leaving ₹${Math.max(0, budget - cart.total)} under your ₹${budget} limit. I haven’t added ${order.quantity} × ${order.query}. Would you like to replace an item instead?`,
-          [],
-          'CLARIFY',
         );
       const { query, quantity } = order;
       const result = await search(quantity, { dish: query });
@@ -698,9 +1109,9 @@ export class GenieService {
         quantity,
       });
     }
-    const edit = editFor(message);
+    const edit = hindi ? undefined : editFor(message);
     if (!edit && clarifyFirst(message, context.choices.length > 1))
-      return answer(clarify(profile, context));
+      return compare();
     const named = restaurantReference(message)?.[1];
     const view = /^(?:(?:show|view) (?:my )?)?cart[.!]?$/i.test(message);
     const recommendation =
@@ -717,10 +1128,8 @@ export class GenieService {
       cartForAddition = cart;
       const remaining = Math.max(0, budget - cart.total);
       if (remaining < 1)
-        return answer(
+        return offerSwap(
           `Your cart totals ₹${cart.total}, leaving ₹${remaining} under your ₹${budget} limit. No additional dish fits that amount. Would you like to replace an item instead?`,
-          [],
-          'CLARIFY',
         );
       if (
         named &&
@@ -728,10 +1137,8 @@ export class GenieService {
           (value) => value?.toLowerCase() === named.toLowerCase(),
         )
       )
-        return answer(
+        return offerSwap(
           `Your cart is from ${cart.restaurant_name}. I won’t switch restaurants without asking. Would you like to replace an item in your current cart?`,
-          [],
-          'CLARIFY',
         );
     }
     if (edit === 'add_to_cart' && named && !cartForAddition) {
@@ -779,6 +1186,7 @@ export class GenieService {
     const verifiedFallback = () => {
       const dishes = distinctDishes([...found.values()]).slice(0, 3);
       if (!dishes.length) return;
+      if (hindi) return answer(describe(dishes), dishes, 'MATCHES');
       const lead =
         edit === 'add_to_cart'
           ? 'I found these eligible dishes, but couldn’t prepare a preview. Choose one to continue.'
@@ -787,14 +1195,32 @@ export class GenieService {
     };
     const matches = requestedMenu(message);
     const seen = new Set<string>();
-    const system =
-      instructions(profile, context.choices.length > 0, cart) +
+    let system =
+      instructions(
+        profile,
+        context.choices.length > 0,
+        hindi ? undefined : cart,
+      ) +
+      (context.choices.length
+        ? '\nCurrent displayed choices: ' +
+          JSON.stringify(
+            context.choices.map((d) => [d.name, d.restaurant_name, d.price]),
+          ) +
+          '\nIf they reject the list and want other food, return only DIFFERENT. If they want less expensive suggestions than all these, return only CHEAPER. Use COMPARE only for comparisons within this list. These responses never edit the cart.'
+        : '') +
+      (!edit && localPeriod !== 'late night'
+        ? `\nLocal meal period in ${profile.city}: ${localPeriod}. Use this only to rank open-ended suggestions. An explicit meal, dish, cuisine or other preference always takes priority.\n`
+        : '') +
+      (hindi
+        ? '\nUnderstand Hinglish (Hindi written in Latin letters mixed with English). Use discovery only. Respect the active limits. Return dish IDs for verified matches. If the request is unclear, return CLARIFY.'
+        : '') +
       '\nActive limits for this request: ' +
       JSON.stringify(context.constraints) +
       (cartForAddition
         ? `\nOnly recommend additions from ${cartForAddition.restaurant_name} that fit the remaining ₹${Math.max(0, budget - cartForAddition.total)}. Ask before switching restaurants or removing anything.`
         : '');
     let reminder = '';
+    let weatherChecked = false;
     // One extra generation per chat, never a replay of a tool or the whole turn.
     let retried = false;
     const timeout = () =>
@@ -894,10 +1320,26 @@ export class GenieService {
           .map((p) => p.text)
           .join(' ')
           .trim();
+        if (hindi && (!seen.size || text === 'CLARIFY'))
+          return answer('Aapko kya pasand hai? Koi dish ya cuisine batayein.');
         if (!seen.size) {
+          if (
+            !edit &&
+            context.choices.length &&
+            (text === 'DIFFERENT' || text === 'CHEAPER')
+          )
+            return refine(
+              text === 'DIFFERENT' && displayedSearch?.dish
+                ? [displayedSearch.dish]
+                : [],
+              text === 'CHEAPER',
+            );
           return (
             conversation(text) ??
-            answer(preferenceQuestion(text) ?? clarify(profile, context))
+            answer(
+              preferenceQuestion(text) ??
+                'What would you like to change about the dish, price or restaurant?',
+            )
           );
         }
         if (!found.size) return unavailable();
@@ -910,6 +1352,8 @@ export class GenieService {
           continue;
         }
         const dishes = (picks.length ? picks : [...found.values()]).slice(0, 3);
+        if (canRepeatSpicySearch(message, limits.constraints))
+          context.moreQuery = { hasMore: found.size > dishes.length };
         return answer(describe(dishes), dishes, 'MATCHES');
       }
       if (
@@ -924,10 +1368,8 @@ export class GenieService {
         const args = calls[0].args ?? {};
         const question = checkEdit(edit, args, cart, found);
         if (question && edit === 'add_to_cart' && cartForAddition)
-          return answer(
+          return offerSwap(
             `Your cart totals ₹${cartForAddition.total}, leaving ₹${Math.max(0, budget - cartForAddition.total)} under your ₹${budget} limit. I couldn’t verify an addition that fits. Would you like to replace an item?`,
-            [],
-            'CLARIFY',
           );
         if (question) return answer(question);
         if (edit === 'add_to_cart' && cartForAddition) {
@@ -936,10 +1378,8 @@ export class GenieService {
             typeof args.quantity === 'number' ? args.quantity : 1;
           const remaining = Math.max(0, budget - cartForAddition.total);
           if (!dish || quantity * dish.price > remaining)
-            return answer(
+            return offerSwap(
               `Your cart totals ₹${cartForAddition.total}, leaving ₹${remaining} under your ₹${budget} limit. That addition would exceed it. Would you like to replace an item instead?`,
-              [],
-              'CLARIFY',
             );
         }
         return mutate(edit, args);
@@ -970,6 +1410,25 @@ export class GenieService {
                 dish.price <= additionAllowance)),
         );
         for (const d of dishes) found.set(d.id, d);
+        // Only hint at weather once Gemini has actually found general options.
+        // The next round already has to choose IDs from these MCP results.
+        if (
+          !weatherChecked &&
+          !edit &&
+          !matches &&
+          localPeriod !== 'late night' &&
+          searchResult &&
+          !args.query &&
+          !args.cuisine &&
+          dishes.length
+        ) {
+          weatherChecked = true;
+          const hint = await this.weather.forCity(profile.city);
+          if (hint) {
+            context.weatherUsed = true;
+            system += `\n${weatherReason[hint]} in ${profile.city}. Use only as a tie-breaker for open-ended suggestions. Explicit preferences take priority.`;
+          }
+        }
         results.push({
           functionResponse: {
             id,

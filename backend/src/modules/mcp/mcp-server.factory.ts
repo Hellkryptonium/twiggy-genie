@@ -9,6 +9,7 @@ import {
   searchOutput,
 } from '../catalogue/contracts.js';
 import { CartService } from '../ordering/cart.service.js';
+import { cartLimits } from '../ordering/cart-limits.js';
 import { OrdersService } from '../ordering/orders.service.js';
 import {
   previewOutput,
@@ -80,13 +81,18 @@ export class McpServerFactory {
       'add_to_cart',
       {
         description:
-          'Add an eligible dish by ID. Repeated calls increase quantity. Only one restaurant per cart.',
-        inputSchema: addInput,
+          'Add by ID. Repeating increases quantity. One restaurant per cart. Pass order limits here even after searching. Limits can only tighten until emptied or placed.',
+        inputSchema: addInput.extend(cartLimits.shape),
         outputSchema: cartOutput,
       },
       (input) =>
         toolResult(() =>
-          this.cart.edit(profile.id, { action: 'add', ...input }, fitsRequest),
+          this.cart.edit(
+            profile.id,
+            { action: 'add', ...input },
+            fitsRequest,
+            fitsRequest ? undefined : cartLimits.parse(input),
+          ),
         ),
     );
     server.registerTool(
@@ -105,7 +111,7 @@ export class McpServerFactory {
       {
         description:
           'Set an absolute quantity or swap a dish. If the replacement is already present, quantities merge.',
-        inputSchema: updateInput,
+        inputSchema: updateInput.extend(cartLimits.shape),
         outputSchema: cartOutput,
       },
       (input) =>
@@ -114,6 +120,7 @@ export class McpServerFactory {
             profile.id,
             { action: 'update', ...input },
             fitsRequest,
+            fitsRequest ? undefined : cartLimits.parse(input),
           ),
         ),
     );
@@ -133,11 +140,12 @@ export class McpServerFactory {
       'preview_order',
       {
         description:
-          'Show the complete cart, total and ETA. Ask the user for approval before calling place_order. Replaces earlier previews.',
-        inputSchema: noInput,
+          'Check the whole cart against saved and supplied limits. Replaces earlier previews. Show total and ETA and wait for approval before calling place_order.',
+        inputSchema: cartLimits.strict(),
         outputSchema: previewOutput,
       },
-      () => toolResult(() => this.orders.preview(profile.id, fitsRequest)),
+      (input) =>
+        toolResult(() => this.orders.preview(profile.id, fitsRequest, input)),
     );
     server.registerTool(
       'place_order',

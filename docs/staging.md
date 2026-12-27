@@ -74,7 +74,7 @@ node -p "require('node:crypto').randomBytes(32).toString('hex')"
 ## 4. Verify before marking F09 complete
 
 1. Confirm `GET /api/health` returns 200. This only tests liveness.
-2. Use the [README example](../README.md#try-discovery) with the public HTTPS origin. Obtain a new token through `POST /api/eval/token`. Local tokens belong to a different database.
+2. Use the [README example](guide.md#try-discovery) with the public HTTPS origin. Obtain a new token through `POST /api/eval/token`. Local tokens belong to a different database.
 3. Connect Inspector to `/mcp` with the staging bearer header. List tools, run `search_restaurants` and request `get_menu` for `R001`.
 4. Confirm a request without a token returns 401. Check `R007` for omitted descriptions and `R013` for closed-restaurant rejection using a Bengaluru profile.
 5. Record the tested revision and results in the build order. Keep credentials out of screenshots and logs.
@@ -128,23 +128,23 @@ For a manual test, create a Pune vegetarian profile with a ₹3,000 budget and n
 
 F17.1 adds [migration 0003](../database/migrations/0003_genie_history.sql) for chat history and approval bindings. Before the manual Render deploy, follow section 5 and run `pnpm staging:migrate` then `pnpm staging:verify` from the tested checkout. No reseed is needed. Deploy the same revision. Keep one instance while the guard against simultaneous turns runs inside NestJS.
 
-The [Gemini smoke test](../README.md#check-genie-locally) and [evaluation runner](evaluations.md) run locally. Render can still serve REST and MCP without a Gemini key. For live chat, set `GEMINI_API_KEY` in Render's server environment and optionally set `GEMINI_MODEL`. Keep the key out of `.env.staging`, frontend builds and CI.
+The [Gemini smoke test](guide.md#check-genie-locally) and [evaluation runner](evaluations.md) run locally. Render can still serve REST and MCP without a Gemini key. For live chat, set `GEMINI_API_KEY` in Render's server environment and optionally set `GEMINI_MODEL`. Keep the key out of `.env.staging`, frontend builds and CI.
 
-After a manual release, repeat the public SDK check above. Use the [chat example](../README.md#try-genie-chat) with the Render origin and a fresh staging web session. Confirm a search, a cart edit, a preview and a separate yes. Record the SHA and result. Each model call consumes quota. Review usage limits before opening public access.
+After a manual release, repeat the public SDK check above. Use the [chat example](guide.md#try-genie-chat) with the Render origin and a fresh staging web session. Confirm a search, a cart edit, a preview and a separate yes. Record the SHA and result. Each model call consumes quota. Review usage limits before opening public access.
 
-Before approving, [read the history](../README.md#resume-a-conversation) from the same session. Verify the current total and pending reply ID against the latest preview. A separate login for the same account should return the transcript with `pending: null`. A cart edit should invalidate the old reply ID. Use synthetic messages because transcripts persist in PostgreSQL. Keep automated evaluation traffic on Docker.
+Before approving, [read the history](guide.md#resume-a-conversation) from the same session. Verify the current total and pending reply ID against the latest preview. A separate login for the same account should return the transcript with `pending: null`. A cart edit should invalidate the old reply ID. Use synthetic messages because transcripts persist in PostgreSQL. Keep automated evaluation traffic on Docker.
 
-F16.3 needs no additional migration or environment variable. On a fresh Mumbai nonvegetarian profile with an empty cart and a ₹1,000 budget, try [the quantity and alternatives walkthrough](../README.md#check-quantity-and-alternatives). Verify the two-portion preview, the read-only search and that accepting other suggestions leaves the cart unchanged. Run `pnpm gemini:verify` locally before a paid evaluation. An HTTP 402 indicates a Gemini billing problem. A working quantity preview alone does not verify model access.
+F16.3 needs no additional migration or environment variable. On a fresh Mumbai nonvegetarian profile with an empty cart and a ₹1,000 budget, try [the quantity and alternatives walkthrough](guide.md#check-quantity-and-alternatives). Verify the two-portion preview, the read-only search and that accepting other suggestions leaves the cart unchanged. Run `pnpm gemini:verify` locally before a paid evaluation. An HTTP 402 indicates a Gemini billing problem. A working quantity preview alone does not verify model access.
 
-F16.4 uses the same migration and environment. After a manual deploy, run the [Delhi example](../README.md#check-an-unavailable-order) against the Render origin. Check the empty cart after “yes” and the two-portion preview after selection. Use a separate free-form search to verify Gemini because this recovery path uses only MCP.
+F16.4 uses the same migration and environment. After a manual deploy, run the [Delhi example](guide.md#check-an-unavailable-order) against the Render origin. Check the empty cart after “yes” and the two-portion preview after selection. Use a separate free-form search to verify Gemini because this recovery path uses only MCP.
 
-F16.5 needs no additional migration, configuration or seed change. After a manual deploy, use [Check direct searches](../README.md#check-direct-searches) with a fresh staging account. Verify the MCP trace and empty usage list for both searches. Check Gemini separately with “Find a crispy dosa” and inspect the returned usage.
+F16.5 needs no additional migration, configuration or seed change. After a manual deploy, use [Check direct searches](guide.md#check-direct-searches) with a fresh staging account. Verify the MCP trace and empty usage list for both searches. Check Gemini separately with “Find a crispy dosa” and inspect the returned usage.
 
-F16.6 needs no new environment variable or migration. The shared pause lives in memory on the current Render instance. If a provider limit occurs, check the [chat error code and wait time](../README.md#when-gemini-is-slow-or-busy), then try “Find a dosa” during the pause. Check the cart before requesting a fresh preview. Use the [local failure tests](evaluations.md#f166-provider-failures) to simulate errors without exhausting staging quota.
+F16.6 needs no new environment variable or migration. The shared pause lives in memory on the current Render instance. If a provider limit occurs, check the [chat error code and wait time](guide.md#when-gemini-is-slow-or-busy), then try “Find a dosa” during the pause. Check the cart before requesting a fresh preview. Use the [local failure tests](evaluations.md#f166-provider-failures) to simulate errors without exhausting staging quota.
 
 F16.7 is a [local comparison](evaluations.md#f167-flash-lite-comparison). It needs no migration or new variable. A manual model change on Render uses the existing `GEMINI_MODEL` setting. After a change, check `usage.model` on a free-form request and verify a separate preview and approval. Keep the previous model ID available for rollback.
 
-F16.7.1 selects `gemini-3.5-flash-lite` by default. During the manual Render release, change an existing `GEMINI_MODEL=gemini-3.1-flash-lite` override to `gemini-3.5-flash-lite` or remove the override to inherit the default. No migration or reseed is required. After deployment, verify the model on a free-form search. Then repeat [the allergy check](../README.md#check-an-allergy-conflict) on a fresh session. The refusal should use zero model calls. The local switch leaves Render untouched.
+F16.7.1 selects `gemini-3.5-flash-lite` by default. During the manual Render release, change an existing `GEMINI_MODEL=gemini-3.1-flash-lite` override to `gemini-3.5-flash-lite` or remove the override to inherit the default. No migration or reseed is required. After deployment, verify the model on a free-form search. Then repeat [the allergy check](guide.md#check-an-allergy-conflict) on a fresh session. The refusal should use zero model calls. The local switch leaves Render untouched.
 
 F16.8 uses the tracked `twiggy_genie_v1/dishes.json` at startup for explanations. Keep the repository root and v1 seed in the deployment. No new variable or migration is needed. After the manual release, use a fresh Bengaluru profile excluding peanut and ask “Could I get some lemon rice for lunch?” Expect an explanation naming peanut and no cart change. Keep the [full rehearsal](evaluations.md#f168-live-rehearsal) on Docker.
 
@@ -160,7 +160,7 @@ Keep the existing server-side `BETTER_AUTH_SECRET` and set `BETTER_AUTH_URL` to 
 
 1. After a manual release, open `/` in incognito. Expect `/login`. Open `/signup` directly and refresh it to check the production page fallback.
 2. Create a test account with unique credentials. Reload `/onboarding`. The session should survive. A profile 404 is expected until setup.
-3. Follow the [Bengaluru example](../README.md#try-the-web-preview) with a synthetic address. Saving writes a profile to staging. Confirm the city appears and the restaurant results respect the saved limits. Reopening `/onboarding` should return to the home page.
+3. Follow the [Bengaluru example](guide.md#try-the-web-preview) with a synthetic address. Saving writes a profile to staging. Confirm the city appears and the restaurant results respect the saved limits. Reopening `/onboarding` should return to the home page.
 4. Enter a draft, sign out and reload. Verify that the sign-in form returns. Try a wrong password, then the correct one. The old draft should be gone and the saved profile should remain.
 5. If sign-in fails, check the origin and HTTP status. Keep cookies, secrets, addresses and response bodies out of screenshots and logs.
 
@@ -171,7 +171,7 @@ Deploy the frontend and API together. This change needs no new environment varia
 1. Choose **Edit** beside **Food profile** in two tabs on the same test account. Confirm the saved city, address, diet, allergens and budget. Change the budget in the first tab, cancel and reopen. The original amount should remain.
 2. Save a different budget in the first tab. Try saving the older form in the second. Expect HTTP 412 and a message to refresh. Reload and check the newer budget.
 3. Sign out and use another test account. Check that the previous address and exclusions are gone. An account without a profile should go to setup even on a direct visit to `/preferences`.
-4. Before release, run the [local profile and checkout tests](../README.md#try-the-web-preview) against Docker. They cover the pending Genie approval and the REST confirmation. Check [browser ordering](#11-verify-browser-ordering) separately.
+4. Before release, run the [local profile and checkout tests](guide.md#try-the-web-preview) against Docker. They cover the pending Genie approval and the REST confirmation. Check [browser ordering](#11-verify-browser-ordering) separately.
 
 ### F18.5 signed-in layout
 
@@ -179,12 +179,12 @@ Deploy the UI and API together for the cart account check. No migration, seed or
 
 1. Sign in with a test account. Check the city, diet, budget and exclusions against the saved profile. The home page should omit the street address.
 2. On desktop, check the cart beside the draft. On a phone, expand **Your cart** above the draft and find **Food profile** below it. Type a draft and choose **Refresh cart**. The text should remain.
-3. Compare the cart with `/api/cart` in the same browser. On a fresh account expect an empty cart. With an existing cart, check the line totals and restrictions. The [populated cart walkthrough](../README.md#check-the-signed-in-cart) uses local Docker.
+3. Compare the cart with `/api/cart` in the same browser. On a fresh account expect an empty cart. With an existing cart, check the line totals and restrictions. The [populated cart walkthrough](guide.md#check-the-signed-in-cart) uses local Docker.
 4. Sign out and use a second test account. Confirm that the previous cart, preferences and draft are gone. Keep session cookies and profile IDs out of shared logs.
 
 ### F18.6 account journey
 
-Run [`pnpm account:verify`](../README.md#verify-the-account-journey) locally before release. The check uses Docker and a temporary local server. It does not verify Render or a physical phone. Deploy the API and web build together. F18.6 adds no database migration or staging configuration.
+Run [`pnpm account:verify`](guide.md#verify-the-account-journey) locally before release. The check uses Docker and a temporary local server. It does not verify Render or a physical phone. Deploy the API and web build together. F18.6 adds no database migration or staging configuration.
 
 1. On desktop and a phone, start with fresh private sessions. Visit `/Preferences/` while signed out and expect `/login`. Use separate test accounts with synthetic addresses.
 2. Sign up, reload during onboarding, save a profile and verify it after refresh. Cancel an address change, reopen the editor and confirm the original value. Save a new budget and check the home page.
@@ -196,16 +196,16 @@ Run [`pnpm account:verify`](../README.md#verify-the-account-journey) locally bef
 
 On 24 December 2026 UTC, Render marked [`10575e3`](https://github.com/Hellkryptonium/twiggy-genie/commit/10575e3763ed5599d49d0b7548051f7d9fb097b8) **Live** after the manual deployment. The full revision matched GitHub `main` and the local checkout. The JavaScript, CSS and cloche SVG linked from the [home page](https://twiggy-genie-0e0k.onrender.com/) matched the SHA-256 hashes of a fresh local build.
 
-| Check                                                      | Observed on staging                                                                                                                                                                                                                     |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Neon                                                       | Read-only queries confirmed the `0003` migration record, `genie_turns`, its profile index, both approval columns and validated foreign keys. All 120 restaurants and 3,000 dishes matched v1 field by field.                            |
-| Routing and access                                         | Health returned 200 and `/preferences` served HTML. A missing API route returned 404. Signed-out requests to profile, history and MCP returned 401.                                                                                     |
-| [MCP SDK](#6-verify-ordering)                              | All ten tools and their schemas passed. Invalid additions and stale or reused confirmations were rejected. The client placed, tracked and cancelled a simulated ₹343 order.                                                             |
-| [Genie API](evaluations.md#hosted-smoke-check)             | The direct search and allergy check used zero model calls. A free-form search reached Gemini 3.5 Flash Lite. In Delhi, accepting alternatives left the cart empty. Selecting the first option produced a ₹184 preview for two portions. |
-| [History and checkout](../README.md#resume-a-conversation) | A second login saw the same history with no pending approval. An address edit kept the ₹343 cart and cleared the previous prompt. A fresh preview had a new reply ID.                                                                   |
-| High-value checkout                                        | In Pune, 21 × D0558 cost ₹2,100. The first yes returned `SECOND_CONFIRMATION_REQUIRED` with a new reply ID and no order. Replaying the first yes returned `STALE`. The test declined the second prompt.                                 |
-| [Account journey](#f186-account-journey)                   | Desktop Chrome (1366 × 768) and touch emulation (390 × 844) passed signup, reload during setup, editing, sign-out, Back and return login. The ₹350 budget and ₹343 cart returned with a blank draft. No draft reached chat.             |
-| Concurrent tabs                                            | An outdated preference edit returned 412. Submitting unfinished setup after switching accounts returned 409. The new shopper still had no profile and the address field was empty.                                                      |
+| Check                                                  | Observed on staging                                                                                                                                                                                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Neon                                                   | Read-only queries confirmed the `0003` migration record, `genie_turns`, its profile index, both approval columns and validated foreign keys. All 120 restaurants and 3,000 dishes matched v1 field by field.                            |
+| Routing and access                                     | Health returned 200 and `/preferences` served HTML. A missing API route returned 404. Signed-out requests to profile, history and MCP returned 401.                                                                                     |
+| [MCP SDK](#6-verify-ordering)                          | All ten tools and their schemas passed. Invalid additions and stale or reused confirmations were rejected. The client placed, tracked and cancelled a simulated ₹343 order.                                                             |
+| [Genie API](evaluations.md#hosted-smoke-check)         | The direct search and allergy check used zero model calls. A free-form search reached Gemini 3.5 Flash Lite. In Delhi, accepting alternatives left the cart empty. Selecting the first option produced a ₹184 preview for two portions. |
+| [History and checkout](guide.md#resume-a-conversation) | A second login saw the same history with no pending approval. An address edit kept the ₹343 cart and cleared the previous prompt. A fresh preview had a new reply ID.                                                                   |
+| High-value checkout                                    | In Pune, 21 × D0558 cost ₹2,100. The first yes returned `SECOND_CONFIRMATION_REQUIRED` with a new reply ID and no order. Replaying the first yes returned `STALE`. The test declined the second prompt.                                 |
+| [Account journey](#f186-account-journey)               | Desktop Chrome (1366 × 768) and touch emulation (390 × 844) passed signup, reload during setup, editing, sign-out, Back and return login. The ₹350 budget and ₹343 cart returned with a blank draft. No draft reached chat.             |
+| Concurrent tabs                                        | An outdated preference edit returned 412. Submitting unfinished setup after switching accounts returned 409. The new shopper still had no profile and the address field was empty.                                                      |
 
 The browser checks used fresh sessions and the same-session cart API to populate the read-only cart. Five synthetic web accounts, their test history, one evaluation identity and the cancelled order remain in staging. The local `pnpm account:verify` command targets Docker. Use the steps in section 7 to repeat the hosted journey.
 
@@ -244,15 +244,15 @@ If both clients are blocked or the warning returns, confirm the proxy path and w
 
 Deploy the API and web build together. F19.1 reuses migration `0003` and the existing server-side Gemini settings. No new variable, seed step or migration is required. Keep one instance for the per-profile turn guard.
 
-1. Follow the [browser walkthrough](../README.md#try-streaming-chat) with synthetic data. Check desktop and phone layouts. Verify a direct dosa search, a numbered selection, the current total and a decline. Refresh and check that the activity remains visible.
+1. Follow the [browser walkthrough](guide.md#try-streaming-chat) with synthetic data. Check desktop and phone layouts. Verify a direct dosa search, a numbered selection, the current total and a decline. Refresh and check that the activity remains visible.
 2. In the browser Network panel, check that the authenticated chat POST returns `application/x-ndjson`. Use **Find a crispy dosa** for a model-backed search. Look for activity before the final reply. Fast calls can arrive together. If the whole turn consistently appears at once, compare with the [local streaming test](../backend/src/modules/genie/stream.e2e-spec.ts) and check for proxy buffering.
-3. Check that [regular API chat](../README.md#try-genie-chat) still returns JSON. Reload a checkout preview in the browser and check that it asks for a fresh checkout. Never share request headers or live reply IDs in the walkthrough.
+3. Check that [regular API chat](guide.md#try-genie-chat) still returns JSON. Reload a checkout preview in the browser and check that it asks for a fresh checkout. Never share request headers or live reply IDs in the walkthrough.
 
 ## 11. Verify browser ordering
 
 F19.2 changes the final stream event and its browser reader. Deploy the web build and API together. Keep migration `0003`, the existing catalogue and the same environment settings.
 
-1. On desktop and mobile, repeat [the Delhi example](../README.md#try-browser-ordering). Check that choosing alternatives leaves the cart empty. Compare the ID of the second suggestion with the cart item after sending **2**. A different search can return a different ranking.
+1. On desktop and mobile, repeat [the Delhi example](guide.md#try-browser-ordering). Check that choosing alternatives leaves the cart empty. Compare the ID of the second suggestion with the cart item after sending **2**. A different search can return a different ranking.
 2. Change a quantity, remove a line and confirm the server totals and ETA. Declining keeps the cart. Reload a preview and check that **Review order** is available and the previous approval is gone.
 3. On a Pune vegetarian test profile with ₹3,000 and no exclusions, add 20 units of D0558 to an empty cart using the same session's cart API. Increase to 21 and check that **Continue** produces a second ₹2,100 prompt without placing an order. Choose **Decline**. Decrease to 20 and check the single ₹2,000 approval.
 4. Record the deployed revision, device and results. These checks use simulated orders and synthetic profiles. Ordering actions and typed messages share a limit of 20 chat requests per minute per signed-in account.
@@ -261,10 +261,10 @@ F19.2 changes the final stream event and its browser reader. Deploy the web buil
 
 Deploy the web build and Nest API together. F20 reuses migration `0003`, the existing origin and the same Neon connection. No new environment settings are required.
 
-1. In a fresh browser session, follow [Try live tracking](../README.md#try-live-tracking) with synthetic details. Check that the placement reply includes a card. In Network, look for one `GET /api/orders/:order_id/events` for that order with `text/event-stream`. The initial status should arrive before delivery.
+1. In a fresh browser session, follow [Try live tracking](guide.md#try-live-tracking) with synthetic details. Check that the placement reply includes a card. In Network, look for one `GET /api/orders/:order_id/events` for that order with `text/event-stream`. The initial status should arrive before delivery.
 2. Leave the tab open through acceptance, then disconnect the network until preparation starts. Reconnect and verify that the card catches up. Reload once. Check the original order reference and make sure no second approval or placement occurred.
 3. Watch for **Out for delivery** and **Delivered**. The stream should close on delivery. If all the changes arrive together, compare the hosted event timing with [the local run](evaluations.md#f20-live-tracking) and check proxy buffering.
-4. On a second simulated order, cancel before preparation using the same shopper's [ordering API](../README.md#try-an-order). Verify the card shows **Order cancelled** after the next check and stays cancelled across reload.
+4. On a second simulated order, cancel before preparation using the same shopper's [ordering API](guide.md#try-an-order). Verify the card shows **Order cancelled** after the next check and stays cancelled across reload.
 5. Repeat on a phone. Record the revision, device and observed stages. Keep session headers and real account details private.
 
 ## 13. Check development diagnostics stay local
@@ -273,7 +273,7 @@ F21.1 needs no new variable or migration. Run the [conversation baseline](evalua
 
 ## 14. Verify conversational replies
 
-F21.2 uses the existing Gemini settings and migration `0003`. After the manual release, use a fresh synthetic profile for [the conversation walkthrough](../README.md#try-a-conversation).
+F21.2 uses the existing Gemini settings and migration `0003`. After the manual release, use a fresh synthetic profile for [the conversation walkthrough](guide.md#try-a-conversation).
 
 1. Ask **Who are you?** and **What can you help me with?**. Check that Genie answers directly, uses the correct city and opens no checkout prompt.
 2. Ask for **something nice** and answer **a meal, please**. Check for a single question followed by a real menu search. The cart should stay empty.
@@ -342,6 +342,128 @@ Invoke-RestMethod "$base/api/health"
 pnpm mcp:verify $base
 ```
 
-3. Use a fresh Delhi non-veg shopper with a ₹300 budget who avoids dairy, gluten and tree nuts. Try **something non veg**, then **more**. Check the three eligible dish names and the exhausted list. Use **meal** then **more** to compare two sets of distinct cards. Follow [the cart check](#17-verify-cart-context) for the ₹277 preview. Declining it must leave the cart intact until a replacement is explicitly selected.
-4. Verify one real generation separately. Follow [Try Genie chat](../README.md#try-genie-chat) through the PowerShell function definition with the hosted base URL, then inspect `(Send-TwiggyChat 'Find a crispy dosa').usage`. Look for a model call without an error. Direct chat commands and the MCP smoke test can pass with no provider access.
+3. Use a fresh Delhi non-veg shopper with a ₹300 budget who avoids dairy, gluten and tree nuts. Try **something non veg**, then **more**. Phase 4.1 exhausted the list after the first three names. For a build with P4, use the [updated check](#30-p4-recovery-and-recommendation-variety). Use **meal** then **more** to compare two sets of distinct cards. Follow [the cart check](#17-verify-cart-context) for the ₹277 preview. Declining it must leave the cart intact until a replacement is explicitly selected.
+4. Verify one real generation separately. Follow [Try Genie chat](guide.md#try-genie-chat) through the PowerShell function definition with the hosted base URL, then inspect `(Send-TwiggyChat 'Find a crispy dosa').usage`. Look for a model call without an error. Direct chat commands and the MCP smoke test can pass with no provider access.
 5. If a stream reports a failure, match the browser reference to `requestId` in Render logs. Check the category, provider status when present, queue and provider durations, attempt count and retry decision. Record sanitized results with the revision. Test saturation with the [local suite](../backend/src/modules/genie/gemini.spec.ts) to preserve hosted quota. Keep physical phone checks separate from local emulation.
+
+## 21. G2 My usual
+
+Hosted verification is pending. G2 uses the existing orders and conversation tables. No migration, seed, new environment variable or MCP schema change is needed.
+
+1. After the manual deployment, repeat the external SDK check in section 20. Use a separate synthetic web account for the [Delhi walkthrough](guide.md#try-my-usual).
+2. Check that a new shopper has no usual. After the two orders, ask **My usual from Royal Point**. Check the order count, restaurant, price and empty cart. Refresh and select the card. Check for a fresh preview and a separate approval.
+3. With an empty cart, save the peanut exclusion. Check the explanation and the alternatives. Sign in as a different new shopper and confirm that the first account's recommendation is absent.
+4. Record the deployed revision, browser and observed results. A successful direct lookup does not verify Gemini connectivity.
+
+## 22. B1 Hinglish
+
+Hosted verification is pending. B1 uses the current database, Gemini configuration and MCP tools.
+
+1. After the manual release, repeat the external SDK check in section 20. Use a fresh synthetic Bengaluru shopper for the [Hinglish walkthrough](guide.md#try-hinglish). Keep the saved budget at ₹1,000 with no saved exclusions.
+2. Check the card order after reload. Confirm the ₹286 and ₹572 previews and the blocked ₹858 edit. Check that “Haan” leaves no active approval. Review again and decline with “Nahi, rehne do”. The cart should contain two portions and there should be no new order.
+3. With a separate fresh chat, try **Yaar aaj kuch chatpata khane ka mann hai**. This step can use Gemini quota. Check the response's `usage` and `trace` using [Try Genie chat](guide.md#try-genie-chat). Record whether the model asked for clarification or used the discovery tools. Check any prices against the menu and verify that the cart stayed unchanged.
+4. Record the revision, browser and results for the direct and live Gemini checks separately. Keep mobile emulation and a physical phone check separate.
+
+## 23. B2 Time of day
+
+Hosted verification is pending. The release uses the existing database, environment variables and MCP contract. The clock override runs only in the local test process.
+
+1. After the manual release, repeat the external SDK check in section 20. Use the [Mumbai profile](guide.md#try-time-of-day) and note the time in India when sending **Suggest a meal**. Compare the cards with the [meal windows](../ARCHITECTURE.md#time-of-day). From 11 PM to 5 AM expect the existing order without a meal-time introduction.
+2. Ask for a different meal explicitly. For example, send **Suggest dinner** in the morning. Check the first cards, reload and select the second one. Check its ID or name, restaurant and price against the preview before declining.
+3. In a fresh chat, use [Try Genie chat](guide.md#try-genie-chat) to compare `usage` and `trace` for **Suggest a meal** and **Something comforting after a tiring day**. The second can spend Gemini quota. Check prices and the empty cart. Record the deployed revision, local time, browser and results separately from the [fixed-clock run](evaluations.md#b2-time-of-day).
+
+## 24. B3 Voice in and out
+
+Hosted and physical device checks are pending. B3 uses the existing chat route. It adds no environment variable, migration, audio service or MCP tool.
+
+1. After the manual release, repeat the external SDK check in section 20. Open the [Bengaluru walkthrough](guide.md#try-voice-in-and-out) over HTTPS on desktop and a physical phone. Record the revision, browser, device and which of **Speak** and **Listen** are present.
+2. With sample phrases only, allow the microphone and say **Find idli**. Compare the transcript before and after editing. Check that the chat stays unchanged until Send. Try **Do kar do** and record what the browser actually heard before checking the quantity. The browser may use a remote speech service.
+3. Listen to the suggestions and the preview. Compare the dish order, rupee amounts and delivery estimates with the screen. Try Stop, then start dictating during playback. Check for feedback from the speaker.
+4. On a fresh preview, dictate **yes**. Check that Send and Enter cannot place the order, including after deleting a trailing period. Clear the draft and use Decline. Check that the cart remains unchanged. Repeat a normal checkout separately with a typed yes or the existing buttons.
+5. Deny microphone permission on a test session and send a typed request. Record recognition errors and audio quality separately from the [automated results](evaluations.md#b3-voice-in-and-out). Keep private speech and account details out of the record.
+
+## 25. B4 Weather
+
+Hosted verification is pending. B4 adds no migration, API key, environment variable or MCP tool. The public [Open-Meteo endpoint](https://open-meteo.com/) requires attribution and assumes non-commercial use. Check that the demo still fits the [terms](https://open-meteo.com/en/terms) before release. Open-Meteo warns that shared hosts including Render can hit limits earlier.
+
+1. After the manual release, repeat the external SDK check in section 20. Use the [Mumbai profile](guide.md#try-weather) with an empty cart. Record the revision, local time and browser. Ask **Suggest something for this weather** during a meal window.
+2. Compare the first cards with the [city report and ranking rules](evaluations.md#b4-weather). Allow for the 15-minute cache. Look for the Open-Meteo link on weather-based suggestions. Ordinary conditions, an unavailable report or no matching dish can all leave the original order intact. A plain meal-time reply alone doesn't prove the API was reachable.
+3. Ask **Find biryani** and check that the cards match. Reload, send **Second one**, verify the preview against the card and decline. Record the actual conditions separately from the controlled rain check. Leave the outage and tracking combination for the [later pass](build-order.md#combine-features-and-improve-weak-spots).
+
+## 26. B5 Shared orders
+
+Hosted verification is pending. **Apply [0004_shared_orders.sql](../database/migrations/0004_shared_orders.sql) before deploying the new app.** This migration adds the group, member and item tables and nullable group references on confirmations and orders. The new personal checkout and order memory queries also use those columns. No new environment variables or catalogue reseed are needed.
+
+1. Follow [section 5](#5-release-a-schema-change) from the reviewed revision. Run `pnpm staging:migrate` and `pnpm staging:verify` against the intended Neon branch before the manual Render release. Keep the migration separate from the app start command.
+2. After deployment, repeat the external MCP check in section 20 and verify one ordinary personal checkout. Record the revision and results.
+3. Follow [Try Shared orders](guide.md#try-shared-orders) with two independent sessions. Open the link while signed out in the second session. Verify the restaurant and the different menus, then change the quantity during review. The owner must review ₹915 again. The friend must never see an approval prompt. Keep invite URLs, cookies and addresses out of screenshots and logs.
+4. Check that only the owner can track and cancel. Reload the friend's page after cancellation. Check both personal carts. Record the browser, devices and observed results separately from the [local run](evaluations.md#b5-shared-orders).
+
+## 27. P1 Isolated demo
+
+Hosted verification is pending. [0005_demo_expiry.sql](../database/migrations/0005_demo_expiry.sql) adds a nullable timestamp to `users`. Apply all pending migrations, including B5's [0004](../database/migrations/0004_shared_orders.sql), using [section 5](#5-release-a-schema-change) before deploying this build. No reseed or new environment variables are needed.
+
+1. After the manual Render release, open the app on desktop and in a separate phone browser. Choose **Try demo** in each. Both should reach chat without signup or onboarding.
+2. On desktop, follow the [idli example](guide.md#try-the-demo) up to ₹572. On the phone, check the empty cart, send **Find a dosa** and add one result. Approve the desktop order. Check that the phone still shows its own preview and can place its own order with typed **yes**.
+3. Reload both trackers. Sign out on the phone and start another demo. Check that its cart and chat are empty and that desktop still has the first order. Verify regular sign-in and repeat the external MCP check in section 20. Record the deployed revision, devices and results separately from the [local checks](evaluations.md#p1-isolated-demo).
+
+## 28. P2 First screen and mobile experience
+
+Hosted verification is pending. P2 uses the existing build and needs no additional migration or environment setting. The spicy search uses the configured Gemini key.
+
+1. Open **Try demo** on a laptop and a physical phone. Before scrolling, check that the text box and all three suggestions are visible. On the phone the cart should be above the conversation and **Start group order** below it.
+2. Tap **Try Hinglish**. Check that the draft is editable and nothing is sent. With the phone keyboard open, check whether the text and **Send** remain reachable. Record the browser, phone model and any overlap. The [local Chrome run](evaluations.md#p2-first-screen-and-mobile-experience) used touch emulation.
+3. Send the request. Check the first dish, **Add** and the follow-up box. Add a dish, decline, review the cart again and approve the new preview. Check tracking. Start fresh demos for **Find a dosa** and **Spicy under ₹300**. Check the returned dishes against the request and profile. Record any Gemini failure separately from a layout problem.
+
+## 29. P3 Remaining budget and recommendation explanations
+
+Hosted verification is pending. Deploy the web app and API from the same revision. P3 needs no additional migration, key or service.
+
+1. In a fresh demo follow the [Hinglish example](guide.md#try-the-demo). Compare the first card's rating with the other two. On a phone, check the explanation, **Add** and **Send** before scrolling. The second idli should leave ₹314, then ₹28 for two.
+2. Decline, reload and check the balance. The previous preview should have no approval controls. Review again and approve the new preview. Check for tracking and ₹600 left.
+3. In a new demo follow the [strict limit example](guide.md#check-the-remaining-budget). Compare the collapsed balance with the expanded cart's **Chat limit**. Check that **new chat** keeps the items and restores the saved budget.
+4. During the P2 spicy check, compare the price and spice on the returned cards with the explanation. Subtract the chosen price from ₹299. Record the actual dish and balance separately from the [offline run](evaluations.md#p3-remaining-budget-and-recommendation-explanations).
+
+## 30. P4 Recovery and recommendation variety
+
+Hosted verification is pending. P4 uses the existing chat history and MCP tools. Deploy the API and web app together. No new migration or setting is needed for P4.
+
+1. Try the [Delhi search](guide.md#browse-more-dishes) on desktop and a phone. Reload after the first three dishes and choose **Show more**. Check the explanation, restaurant, price and exclusions. Browsing should leave the cart empty.
+2. Type **more** again. Compare IDs in the chat responses with both earlier sets. Reload and send **Second one**. Check the dish and restaurant in the preview against the second card on the latest page. Decline and check the cart.
+3. Start a fresh demo. Send **Find a dosa** and keep choosing **Show more** until the button disappears. Type **more**. Check that Genie asks before showing other dishes. Choose **Show alternatives** and check the saved restrictions and empty cart. Record hosted results separately from the [local Chrome run](evaluations.md#p4-recovery-and-recommendation-variety).
+
+## 31. P4.1 Error handling and safe retries
+
+Hosted verification is pending. P4.1 needs no new migration or environment variable. Use the same revision for the browser and API.
+
+1. Repeat the [group example](guide.md#try-shared-orders) with two shoppers. With the ₹915 preview visible, take only the owner offline and press **Place order**. Reconnect. Check that the group is still open, the old approval is gone and no approval POST ran. Review again, approve once and check the status in both sessions.
+2. Check a fresh login, cart and group read after the service has been idle. Record any connection timeout. The eight-second pool wait has only been checked locally.
+3. For a failed API request, match the response’s `X-Request-Id` with the server log. Check the operation, status and elapsed time. For an interrupted checkout, look for the placement event with the same ID. A missing log entry alone doesn’t prove failure. Keep the injected database failure and dropped-response checks [local](evaluations.md#p41-error-handling-and-safe-retries).
+
+## 32. P5 Recent orders
+
+Hosted verification is pending. Deploy the browser and API together. P5 needs no new migration, setting or Gemini key.
+
+1. Open **Try demo** on desktop and in a separate private session on a phone. Check that the first screen makes no `GET /api/orders` request. Open [Recent orders](guide.md#check-recent-orders) in each session. Both lists should be empty.
+2. Use **Find a dosa** on desktop. Open the list with a preview waiting and check that the same approval still works. Approve once. Compare the restaurant, item, price and short reference with the order you placed. Choose **Track order**, then reload and reopen the panel.
+3. The phone should still show an empty list. Place a different order there, then choose **Refresh** on desktop. Check that each session has just its own order. Sign out on the phone and start a new demo. The list should be empty again.
+4. Repeat the [group checkout](#31-p41-error-handling-and-safe-retries) in two sessions. Choose **Back to Genie** and check that only the owner has the ₹915 group receipt. Keep the [failed chat write](evaluations.md#p5-recent-orders) test local.
+
+## 33. P5.1 Failure and recovery testing
+
+Hosted verification is pending. P5.1 needs no new migration or setting. Keep the [database faults and forced session expiry](evaluations.md#p51-failure-and-recovery-testing) local.
+
+1. With a personal preview open, take the browser offline and choose **Place order**. Check for one message saying nothing was sent. Reconnect, open the cart on mobile and choose **Review order**. Chat and cart should be available without separate retries. Confirm in Network that reconnecting sent no approval.
+2. Repeat after the service has been idle. Check whether **Recent orders** loads and whether a fresh review succeeds. Record any delay or timeout separately from the local Chrome results. Keep cookies and private order details out of the notes.
+
+## 34. Cart limits and chat updates
+
+Hosted verification is pending. Before the manual Render deployment, apply all pending migrations through [0006_cart_limits.sql](../database/migrations/0006_cart_limits.sql) using [section 5](#5-release-a-schema-change). From Phase 4.1 that includes 0004 and 0005. The new column is nullable. Existing personal carts start with their saved profile limits. No reseed or new setting is needed.
+
+1. With a temporary Bengaluru profile and ₹1,000 saved, add D0005 through MCP with `max_total` set to 600. Reconnect. Check that two portions fit, three fail and the preview still shows ₹572. Remove the item and check that the budget returns to ₹1,000.
+2. In a fresh demo, send **Find a dosa**, **Show more**, then **Anything other than dosa**. Verify the next page too. Review one item from the cart and decline in chat. Check that neither place button remains.
+3. Review again, approve in the cart and check the receipt. Choose **Clear chat**, confirm deletion and reload. The receipt should remain in **Recent orders**. Repeat on mobile. Keep the hosted result separate from [local automation](evaluations.md#checkout-and-conversation-update).
+
+## 35. P6 chat controls
+
+The [local P6 checks](evaluations.md#p6-chat-controls) used Chrome. After deployment, try **Find idli under 600** and **Second one** with the Bengaluru demo. Choose **New chat** on the ₹286 preview. Check that the earlier messages remain, the cart shows ₹314 left and checkout needs a fresh review. Confirm **Clear chat** and reload. Expect an empty conversation and the same cart. Repeat on a phone. P6 adds no migration or setting.

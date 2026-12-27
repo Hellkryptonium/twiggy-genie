@@ -25,7 +25,31 @@ function signedIn(
   });
 }
 
-it('checks the API and lets a visitor edit and copy a suggestion without sending it', async () => {
+it.each([
+  ['Find a dosa', 'Find a dosa'],
+  ['Spicy under ₹300', 'Show me something spicy under ₹300.'],
+  ['Try Hinglish', '₹600 ke andar idli dikhao, peanuts nahi chahiye'],
+])('fills an editable draft for %s without sending it', async (label, text) => {
+  const fetch = signedIn(async () => Response.json({ status: 'ok' }));
+  vi.stubGlobal('fetch', fetch);
+  const user = userEvent.setup();
+  openPage();
+  await user.click(await screen.findByRole('button', { name: label }));
+  const input = screen.getByLabelText('Your food request');
+  expect(document.activeElement).toBe(input);
+  expect(input).toHaveProperty('value', text);
+  await user.keyboard(' Please.');
+  expect(input).toHaveProperty('value', text + ' Please.');
+  expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty(
+    'disabled',
+    false,
+  );
+  expect(fetch.mock.calls.some(([url]) => url === '/api/genie/chat')).toBe(
+    false,
+  );
+});
+
+it('checks the API and keeps an edited suggestion local until Send', async () => {
   const fetch = signedIn(async () => Response.json({ status: 'ok' }));
   vi.stubGlobal('fetch', fetch);
   const user = userEvent.setup();
@@ -40,13 +64,13 @@ it('checks the API and lets a visitor edit and copy a suggestion without sending
     client.getQueryData(sessionQuery.queryKey)?.profile,
   ).not.toHaveProperty('address');
   expect(fetch).toHaveBeenCalledWith('/api/health', expect.anything());
-  const copy = await screen.findByRole('button', { name: 'Copy draft' });
-  expect(copy.hasAttribute('disabled')).toBe(true);
+  expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Spicy under ₹300' }));
   expect(document.activeElement).toBe(screen.getByRole('textbox'));
   await user.keyboard(' No peanuts.');
-  await user.click(copy);
-  expect(await navigator.clipboard.readText()).toBe(
+  expect(screen.queryByRole('button', { name: 'Copy draft' })).toBeNull();
+  expect(screen.getByRole('textbox')).toHaveProperty(
+    'value',
     'Show me something spicy under ₹300. No peanuts.',
   );
   expect(fetch.mock.calls.some(([url]) => url === '/api/genie/chat')).toBe(

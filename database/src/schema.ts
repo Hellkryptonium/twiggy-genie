@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   doublePrecision,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -43,6 +44,7 @@ export const user = pgTable('users', {
   email: text().notNull().unique(),
   emailVerified: boolean('email_verified').default(false).notNull(),
   image: text(),
+  demoExpiresAt: timestamp('demo_expires_at', { withTimezone: true }),
   ...audit(),
 });
 
@@ -107,6 +109,7 @@ export const profiles = pgTable(
     diet: diet().notNull(),
     allergens: allergen().array().notNull(),
     budget: integer().notNull(),
+    cartLimits: jsonb('cart_limits'),
     tokenHash: text('token_hash').unique(),
     tokenExpiresAt: timestamp('token_expires_at', { withTimezone: true }),
   },
@@ -186,9 +189,68 @@ export const cartItems = pgTable(
   ],
 );
 
+export const sharedOrders = pgTable(
+  'shared_orders',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    ownerId: uuid('owner_id')
+      .notNull()
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    restaurantId: text('restaurant_id')
+      .notNull()
+      .references(() => restaurants.id),
+    budget: integer().notNull(),
+    inviteHash: text('invite_hash').notNull().unique(),
+    inviteExpiresAt: timestamp('invite_expires_at', {
+      withTimezone: true,
+    }).notNull(),
+    revision: integer().notNull().default(0),
+  },
+  (t) => [check('shared_budget', sql`${t.budget} > 0`)],
+);
+
+const sharedId = () =>
+  uuid('shared_order_id').references(() => sharedOrders.id, {
+    onDelete: 'cascade',
+  });
+
+export const sharedOrderMembers = pgTable(
+  'shared_order_members',
+  {
+    sharedOrderId: sharedId().notNull(),
+    profileId: profileId(),
+  },
+  (t) => [primaryKey({ columns: [t.sharedOrderId, t.profileId] })],
+);
+
+export const sharedOrderItems = pgTable(
+  'shared_order_items',
+  {
+    sharedOrderId: uuid('shared_order_id').notNull(),
+    profileId: uuid('profile_id').notNull(),
+    dishId: text('dish_id')
+      .notNull()
+      .references(() => dishes.id),
+    quantity: integer().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sharedOrderId, t.profileId, t.dishId] }),
+    foreignKey({
+      name: 'shared_item_member_fk',
+      columns: [t.sharedOrderId, t.profileId],
+      foreignColumns: [
+        sharedOrderMembers.sharedOrderId,
+        sharedOrderMembers.profileId,
+      ],
+    }).onDelete('cascade'),
+    check('shared_quantity', sql`${t.quantity} BETWEEN 1 AND 99`),
+  ],
+);
+
 // One outstanding preview per profile. A new preview supersedes the old one.
 export const confirmations = pgTable('confirmations', {
   profileId: profileId().primaryKey(),
+  sharedOrderId: sharedId(),
   id: uuid().defaultRandom().notNull().unique(),
   cart: jsonb().notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
@@ -222,6 +284,9 @@ export const orders = pgTable(
   {
     id: uuid().defaultRandom().primaryKey(),
     profileId: profileId(),
+    sharedOrderId: uuid('shared_order_id')
+      .references(() => sharedOrders.id)
+      .unique(),
     cart: jsonb().notNull(),
     city: text().notNull(),
     address: text(),

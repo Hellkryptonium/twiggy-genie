@@ -8,7 +8,7 @@ I started with a NestJS health endpoint and two tests in `1251d28`. I wanted to 
 
 I could call Twiggy from PowerShell, but Inspector showed a 404 for `/register`. I shared the request history with Codex. Reading it from the first request showed that `POST /mcp` had already returned 401. Inspector then tried OAuth discovery and registration. The competition client uses a bearer token, so I tested Inspector with an explicit `Authorization` header and confirmed that it connected locally.
 
-That distinction matters for the next tools. I can test the server with the [SDK integration suite](../backend/src/modules/mcp/discovery.e2e-spec.ts) and separately check the client configuration with [Inspector](../README.md#try-discovery).
+That distinction matters for the next tools. I can test the server with the [SDK integration suite](../backend/src/modules/mcp/discovery.e2e-spec.ts) and separately check the client configuration with [Inspector](guide.md#try-discovery).
 
 ## Foundation
 
@@ -203,7 +203,7 @@ I asked for the café design to carry through to a responsive chat and cart layo
 
 The first component run failed because the installed icon library lacked the selected rupee icon. Codex replaced it with the available wallet icon. Type checking also caught a mismatch between the form’s string keys and the seven allergen names. Codex fixed the comparison. The first browser check matched both desktop and mobile totals, so the check now reads the total from the itemised cart.
 
-Automated Chrome checks used Vite and the NestJS build at widths of 320, 390, 768, 1024 and 1366 pixels. A cart refresh preserved the draft. Lowering the budget to ₹300 kept both dishes and showed ₹329 over budget. A second shopper started with an empty cart. Codex also tested the [PowerShell walkthrough](../README.md#check-the-signed-in-cart) with generated local credentials. The temporary account setup initially returned 403 until the test supplied the configured local origin. The application’s origin checks stayed in place.
+Automated Chrome checks used Vite and the NestJS build at widths of 320, 390, 768, 1024 and 1366 pixels. A cart refresh preserved the draft. Lowering the budget to ₹300 kept both dishes and showed ₹329 over budget. A second shopper started with an empty cart. Codex also tested the [PowerShell walkthrough](guide.md#check-the-signed-in-cart) with generated local credentials. The temporary account setup initially returned 403 until the test supplied the configured local origin. The application’s origin checks stayed in place.
 
 Lint, type checks, 109 unit and component tests, 68 HTTP end-to-end tests and the production build passed locally. The checks used disposable accounts on Docker PostgreSQL with Gemini disabled. A manual walkthrough and Render verification remain pending.
 
@@ -328,3 +328,169 @@ Codex also corrected an explicit non-veg search that could show vegetarian dishe
 I pushed the reviewed changes and handled the Render deployment. I asked Codex to verify the hosted application before starting the extras. Codex checked GitHub Actions for `abca733`, compared the public web assets with the local build and ran the external MCP client. Codex adapted the existing browser checks in memory for synthetic staging accounts. The [staging record](staging.md#20-phase-41-release) separates desktop Chrome and mobile emulation from checks that need a physical phone or a second network.
 
 The [live observations](evaluations.md#phase-41-on-render) include Gemini usage for an actual search, an account-limit countdown and a stale checkout reply. Two initial test assumptions needed correction. The identity response includes the full name “Twiggy Genie”, and the restricted Delhi search had only three distinct dish names. Codex repeated the checks against the rendered reply, saved history and actual catalogue results. The remaining issue is how to offer alternate listings when all the base names have been shown. Only documentation changed during this verification.
+
+## Phase 5 · G2 My usual
+
+I chose to keep preference memory deterministic and asked for restaurant-specific requests in the first version. I want Gemini to handle more complex language later. Codex suggested counting separate orders for the same dish, breaking ties by recency and using the last quantity. Codex implemented the [lookup and current menu check](../backend/src/modules/genie/usual.ts), connected it to chat and wrote the tests and walkthrough.
+
+Before the handler existed, “My usual” reached the mock model. The first test run also hit HTTP 429 on the fourth signup. Codex reused three test logins with fresh profiles between cases. The application limits stayed unchanged. The focused repeat passed all five cases without a model call.
+
+Codex ran the [local checks](evaluations.md#g2-my-usual). The regular conversation replay was blocked by automatic approval review because a placeholder key could still allow an outbound request. Codex replaced the provider with a throwing test double for a separate local replay and the Royal Point example. The checks used synthetic shoppers. I haven't recorded a manual G2 walkthrough or Render deployment.
+
+## Phase 5 · B1 Hinglish
+
+I chose to keep **yes** and the existing buttons as the only checkout approvals. I asked for a simple split between code and Gemini, focused tests and a browser check. Codex proposed matching common Roman-script phrases in code and using the existing Gemini discovery tools for less familiar wording. Codex implemented the [parser](../backend/src/modules/genie/hinglish.ts), connected it to chat and extended the [browser check](../backend/scripts/verify-account.mjs).
+
+All three new HTTP tests failed before the change. Two searches reached the model double and “Pehla wala” failed to resolve a cart question. The first parser also split ₹1,000, lost the first exclusion in “peanuts aur soy nahi” and dropped the explicit add in “Pehla wala add karo”. Codex added [regression cases](../backend/src/modules/genie/hinglish.spec.ts) and corrected those matches.
+
+One more failure changed how the limits are passed around. Appending a translated price to “Budget 1000, ₹300 se kam” left the first amount in effect. The test got ₹1,000 instead of ₹299. Codex passed the parsed cap separately so the existing limit check can take the minimum.
+
+Codex ran the [local checks](evaluations.md#b1-hinglish) with synthetic accounts. The HTTP suite uses a Gemini test double to exercise incorrect prices, false placement claims and a forbidden cart call.
+
+I asked for a small live check before moving on. Codex fixed a Node startup failure in `pnpm gemini:verify`, added an [offline regression test](../backend/src/modules/genie/gemini.spec.ts) and ran [three live Hinglish requests and one direct search](evaluations.md#live-gemini-with-the-local-app). A temporary local check recorded the tools offered to Gemini and compared the cards with the seeded menu. It removed the test account. I haven't recorded a manual B1 walkthrough or a Render deployment.
+
+## Phase 5 · B2 Time of day
+
+I chose to rank eligible dishes by local meal time and give an explicit request priority. I asked for a fixed clock, browser verification and a few live requests. Codex proposed the [meal windows and dish groups](../backend/src/modules/genie/meal-time.ts), implemented the ranking and added the local meal period to the existing Gemini prompt for unfamiliar suggestions.
+
+Two tests failed against the earlier parser. “A vegetarian dinner” lost the dinner preference and “What should I eat now?” had no direct search. Codex kept the requested period with the search and preserved the existing cart check for the second question. Type checking then caught a widened period type and inconsistent search results on the empty path. Codex corrected both before browser verification.
+
+Codex ran the [local tests and Chrome journeys](evaluations.md#b2-time-of-day) and sent three synthetic requests through the local app to live Gemini. The test clock changed only the meal period. The live check compared the suggestions with the v1 menu and removed the temporary account. I haven't recorded a manual B2 walkthrough or a Render deployment.
+
+## Phase 5 · B3 Voice in and out
+
+I chose browser speech for the first version and kept checkout limited to a typed yes and the existing buttons. Codex implemented the [speech controls](../frontend/src/features/chat/useVoice.ts), connected them to the draft and completed replies, and added [component tests](../frontend/src/features/chat/chat.spec.tsx) and a [Chrome walkthrough](../backend/scripts/verify-voice.mjs). The existing text request still determines when Genie uses Gemini.
+
+The first two tests failed because the draft had no Speak control. After the first implementation, type checking caught a shared handler that expected an error event even when playback finished normally. Codex separated the handlers. The first Chrome journey passed, but the mobile screenshot showed Listen below the third card. Playwright had scrolled to it automatically. Codex moved Listen above the cards and added a visibility check before tapping.
+
+Codex ran the [local checks](evaluations.md#b3-voice-in-and-out) with synthetic accounts and Gemini disabled. A separate Chrome check used the browser's own denial and playback events. I haven't recorded a real microphone test, a listening check on a physical device or a Render deployment for B3.
+
+## Phase 5 · B4 Weather
+
+I chose to keep weather optional and use the time-based suggestions when the lookup fails. I asked for a fixed clock, mocked conditions, a browser journey and a few live Open-Meteo requests. Codex proposed the temperature thresholds, dish groups and cache timings, then implemented the [lookup](../backend/src/modules/genie/weather.ts), ranking, Gemini hint and source credit.
+
+The first combined HTTP suite hit Better Auth's signup limit on the fourth account. Recreating the Nest app per test still returned 429. Codex split the time and weather cases into two suites with a [shared test setup](../backend/test/meal-shopper.ts). Both passed without changing the sign-up or chat limits. A later browser run stopped during signup because the local Postgres container had stopped. Codex restarted the existing container and reran the checks.
+
+Codex ran the [automated journeys and live API checks](evaluations.md#b4-weather). The rain in the Mumbai walkthrough came from a test double. The live Delhi response exercised the cool threshold. Gemini's prompt was checked with a model double. I haven't recorded a manual walkthrough or a Render release for B4.
+
+## Phase 5 · B5 Shared orders
+
+I checked the competition wording about friends adding items from a shared link. I kept approval with the owner and asked for a test with two separate browser sessions. I accepted the trade-off of signing in to join so each person could use their saved diet, allergies and budget.
+
+Codex proposed the expiring link, separate contributions and five-second refresh. It generated [migration 0004](../database/migrations/0004_shared_orders.sql), implemented the [server checks](../backend/src/modules/ordering/shared-orders.service.ts) and group screen, and reused the checkout buttons. The group flow makes no Gemini calls.
+
+The first browser run timed out looking for the restaurant by its exact label. Codex changed the test to select the named combobox. That run passed, but the desktop screenshot showed the typed approval field below the visible part of the cart. Codex hid the invite panel during review and checked the input position in the rerun.
+
+Codex applied the migration to local Docker, checked the catalogue and ran the [automated tests and Chrome journey](evaluations.md#b5-shared-orders). I haven't recorded a manual test on two physical devices, a Neon migration or a Render deployment for B5.
+
+## Product polish · P1 Isolated demo
+
+I wanted an evaluator to get straight to ordering and asked for an isolation check with two browser sessions. I chose a temporary shopper for each demo so two people could try checkout at the same time.
+
+Codex added the [demo endpoint](../backend/src/modules/identity/demo.ts), the expiry column and the **Try demo** button. It used a 24-hour lifetime and cleanup on the next demo start after expiry. Starting a demo and the idli walkthrough need no Gemini calls.
+
+The first HTTP run hit 429 in two tests. Recreating the Nest app had left Better Auth counting attempts from the same address. Codex gave the simulated visitors separate addresses and kept one address fixed to test throttling. The sixth attempt returned 429 as expected.
+
+Codex applied [0005](../database/migrations/0005_demo_expiry.sql) to local Docker, verified the catalogue and ran the [automated checks](evaluations.md#p1-isolated-demo). Mobile used Chrome touch emulation. I haven't recorded a physical phone check or a hosted run for P1.
+
+## Product polish · P2 First screen and mobile experience
+
+I wanted to keep the desktop layout and make the first conversation easier to start on a phone. I asked for all three suggestions to be tested at four screen sizes.
+
+Codex measured the existing build in Chrome with sample profile data. At 360 × 740 only the top edge of the first suggestion was visible. Codex moved the group order button below chat on phones, reduced the illustration and heading, and adjusted the conversation height after the first reply. It added the [draft tests](../frontend/src/welcome.spec.tsx) and [browser check](../backend/scripts/verify-starter.mjs).
+
+The [local browser journeys](evaluations.md#p2-first-screen-and-mobile-experience) used the seeded catalogue. Only the spicy search needed live Gemini. The other two searches ran with the key disabled. I haven't recorded a physical phone or Render check for P2.
+
+## Product polish · P3 Remaining budget and recommendation explanations
+
+I wanted the remaining budget and a short explanation for a suggestion without adding Gemini calls. The cart already has the total and the saved budget. The missing piece in the browser was the tighter limit Genie can apply to a conversation.
+
+Codex exposed the relevant filters on each turn and updated the [personal cart](../frontend/src/features/cart/CartPanel.tsx) and [dish cards](../frontend/src/features/chat/DishCards.tsx). It used the existing prices, quantities, ratings, spice levels and delivery estimates. The prompt and ranking stayed the same.
+
+Codex initially expected ₹314 left for a ₹286 idli under ₹600. The browser showed ₹313. Codex checked “under” and “within” separately and fixed the test. Both are now covered in the [demo journey](../backend/scripts/verify-demo.mjs).
+
+Codex ran the [local checks](evaluations.md#p3-remaining-budget-and-recommendation-explanations) with live Gemini disabled. The spicy browser check used a model double and the real MCP catalogue. I haven't recorded a physical phone or Render check for P3.
+
+## Product polish · P4 Recovery and recommendation variety
+
+I wanted to fix the [Delhi result](evaluations.md#phase-41-on-render) without relaxing the shopper's filters. I kept the first three different dishes and chose to offer other versions when the names ran out.
+
+Codex found a gap in the [Delhi test](../backend/src/modules/genie/direct-search.e2e-spec.ts). It checked the restrictions on every returned dish, so an empty second list passed. Requiring matches reproduced the failure locally. Codex added the search history, the **Show more** button and the [follow-up tests](../backend/src/modules/genie/recommendations.e2e-spec.ts).
+
+Codex ran the [local checks](evaluations.md#p4-recovery-and-recommendation-variety) with live Gemini disabled. The spicy starter used a model double for the first reply. Every **Show more** used the existing MCP search with no model call. The phone sizes used Chrome touch emulation. I haven't recorded a physical phone or Render check for P4.
+
+## Product polish · P4.1 Error handling and safe retries
+
+I asked for a review of what happens when a shopper has to wait or loses the connection. I wanted a clear next step on screen and enough information in the logs to investigate a failure.
+
+Codex first reproduced a paused mutation in memory, then added an offline step to the [Chrome group check](../backend/scripts/verify-group.mjs). Before the fix the owner clicked offline and Chrome sent one approval on reconnect. Codex changed the group requests, added the recovery screens and extended request references beyond chat. It also added an eight-second wait for an application database connection.
+
+Codex ran the [local checks](evaluations.md#p41-error-handling-and-safe-retries) with separate browser sessions and no live Gemini calls. The lost reply was simulated after a real local order placement. The database failure was injected in a test. I haven't recorded a Render or physical phone check for P4.1.
+
+## Product polish · P5 Recent orders
+
+I wanted a simple way to find an order when the chat reply is missing. Codex proposed reading the five latest orders from the existing table and reusing the live tracker. I agreed to keep the panel read-only.
+
+Codex implemented the [query](../backend/src/modules/ordering/orders.service.ts), [panel](../frontend/src/features/chat/RecentOrders.tsx) and local chat guidance. It added the tests and ran the [local checks](evaluations.md#p5-recent-orders). The HTTP test forced a transcript write to fail after placement. The browser test dropped a completed response. Those are separate failure cases.
+
+The phone sizes used Chrome touch emulation. The spicy starter used a model double and all menu data came from local MCP. No live Gemini calls were made. I haven't recorded a physical phone or Render check for P5.
+
+## Product polish · P5.1 Failure and recovery testing
+
+I asked Codex to check what the earlier recovery tests had missed and fix only problems it could reproduce. I agreed to six cases. One distinction I wanted to check was what happens when PostgreSQL fails during checkout. P5 had already covered a failure after the order was saved.
+
+Codex wrote the [browser checks](../backend/scripts/verify-recovery.mjs) and [rollback test](../backend/src/modules/genie/history.e2e-spec.ts). It reproduced the extra chat and cart errors after an offline click and the misleading warning after the first ₹2,100 approval. It added [regression tests](../frontend/src/features/chat/chat.spec.tsx) and changed how the browser handles those two cases. The server approval rules stayed the same.
+
+Codex ran the [local verification](evaluations.md#p51-failure-and-recovery-testing) with live Gemini disabled. The database error and lost replies were deliberate. Chrome emulated the phone. I haven't recorded a Render or physical phone check for P5.1.
+
+## Baseline before F21.5
+
+I chose to test combinations and unfamiliar requests before tuning Genie. I asked for the first attempt, including a few live Gemini requests, and no product fixes.
+
+Codex proposed the cases, wrote down the [expectations](combination-baseline.md#what-counts), built the [local runner](../backend/scripts/baseline.mjs) and scored the [saved observations](eval-results-combinations.jsonl). Codex checked prices, restrictions and cart totals against v1. It supplied a controlled comparison topic in C6 to isolate the browsing problem. U5 used live Gemini for the comparison. Rain and speech recognition were simulated.
+
+Four unfamiliar requests used seven live calls. The [results](combination-baseline.md#first-attempt) include a missed peanut exclusion, even though the displayed cards had no peanut tag. These are local development cases. I haven't recorded a manual or Render replay for this baseline.
+
+## U2 allergy exclusion
+
+I chose to fix the missing peanut exclusion first and leave “same as yesterday” for the conversation work. I asked for a live replay and a check that the restriction carried over to later messages.
+
+Codex reproduced the failure with [parser tests](../backend/src/modules/genie/request.spec.ts) and an [HTTP test](../backend/src/modules/genie/history.e2e-spec.ts) using a model double. It changed the [parser](../backend/src/modules/genie/request.ts) and added an optional follow-up sequence to the [runner](../backend/scripts/baseline.mjs). The Gemini prompt and checkout rules stayed the same.
+
+Codex ran the [local checks](evaluations.md#u2-allergy-exclusion) and compared the recorded cards and preview with the v1 menu. The first message used live Gemini. The four follow-ups used no model calls. I haven't recorded a manual or Render check for this change.
+
+## C6 Show more after a comparison
+
+I wanted to keep browsing the same search after comparing dishes. I asked for a live Gemini replay and a reload check on desktop and mobile.
+
+Codex reproduced the lost query and the missing button, changed the [chat handler](../backend/src/modules/genie/genie.service.ts) and [chat panel](../frontend/src/features/chat/ChatPanel.tsx), and added regression tests. The comparison still uses the prices and ETAs on the displayed cards. The Gemini prompt and checkout rules stayed the same.
+
+Codex ran the [local checks](evaluations.md#c6-show-more-after-a-comparison). The HTTP replay used one live Gemini call. The browser checks used “Help me choose” with Gemini disabled. Chrome emulated the two phone sizes. I haven't recorded a manual, physical phone or Render check for C6.
+
+## Phase 5 local release check
+
+I paused feature work for a local release check before pushing. I asked for the full checks, fixes limited to reproducible issues and a [walkthrough](phase-5-local.md) I could repeat myself.
+
+Codex reviewed the pending files, ran the [local checks](evaluations.md#phase-5-local-release-check) and wrote the walkthrough. The first PowerShell loop split some browser options into characters and repeated the account journey. Codex corrected the invocation and checked the output of each named journey. A separate issue in the [combination runner](../backend/scripts/baseline.mjs) let it exit successfully with zero cases. Codex corrected the argument handling and checked the case count.
+
+Codex also replayed the missing restaurant request and checked the cart, pending approval and receipts independently. The original wording score is still 9/10. There were no changes to the app, scoring rules or Gemini prompt during this review. I haven't recorded my manual walkthrough or a Phase 5 hosted check here.
+
+## v1 dataset and MCP
+
+I asked to check the external MCP path first. I wanted to know what the server should return when the dataset names Spice House 7 and what evidence would support the injection check.
+
+Codex reviewed the supplied files, wrote the [catalogue comparison](../backend/test/v1-search.ts), extended the [SDK tests](../backend/src/modules/mcp/discovery.e2e-spec.ts) and ran the [local checks](evaluations.md#v1-dataset-and-mcp). It also read public project descriptions to compare how participants report results. The checks use this project's tools and the supplied v1 files. The app, MCP schemas and chat scorer stayed unchanged. I haven't verified these changes on Render.
+
+## Checkout and conversation update
+
+I put the external MCP checkout first. I wanted to know what a second client could do after the first one set an order limit. I also wanted a missing restaurant to produce a useful response without marking an empty search as proof that Genie ignored an injection.
+
+Codex implemented the cart checks, generated [0006](../database/migrations/0006_cart_limits.sql) and applied it to local Docker. It added recovery checks to the M6 runner, kept the original outcomes and recorded the [local results](evaluations.md#checkout-and-conversation-update). It also changed the Gemini instructions for follow-ups, the deterministic search and memory paths, the cart controls and Clear chat. The [first live follow-up](evaluations.md#focused-checks) showed three desserts from the same place. That exposed a ranking issue even though the exclusion worked.
+
+Codex ran focused tests and automated Chrome checks, including mobile emulation. The spicy starter used a simulated model response in this pass. The 40-request evaluation and the unfamiliar follow-up used live Gemini. I haven't recorded a manual walkthrough, Neon migration or Render release for these changes.
+
+## P6 and competition documentation
+
+I chose to keep one conversation and one personal cart. I wanted a visible way to start another request without deleting the earlier conversation. Codex connected **New chat** to the existing reset command, kept the separate **Clear chat** confirmation and removed **Copy draft**. It updated the affected frontend tests and ran the [focused checks](evaluations.md#p6-chat-controls).
+
+I supplied the competition checklist. Codex reorganized the README, linked the [longer guide](guide.md), added the [architecture overview](../ARCHITECTURE.md#system-overview) and captured the screenshots in Chrome from a disposable local demo account. The mobile images use a narrow browser viewport. The images show the local app, and the [hosted log](staging.md) identifies what was verified separately.

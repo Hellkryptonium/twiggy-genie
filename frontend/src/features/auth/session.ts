@@ -1,4 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
+import { RequestError } from '../../lib/request';
 import type { SavedProfile } from '../profile/profile';
 
 export type ProfileSummary = Pick<
@@ -20,7 +21,8 @@ async function readSession(signal: AbortSignal): Promise<Session | null> {
   };
   const response = await fetch('/api/auth/get-session', options);
   if (response.status === 401) return null;
-  if (!response.ok) throw new Error('Session unavailable');
+  if (!response.ok)
+    throw new RequestError('We couldn’t check your session.', response);
   const data = await response.json();
   if (data === null) return null;
   const expiresAt = Date.parse(data.session.expiresAt);
@@ -33,7 +35,7 @@ async function readSession(signal: AbortSignal): Promise<Session | null> {
   });
   if (profile.status === 401) return null;
   if (!profile.ok && profile.status !== 404)
-    throw new Error('Profile unavailable');
+    throw new RequestError('We couldn’t check your profile.', profile);
   let summary = null;
   if (profile.ok) {
     const { id, city, diet, allergens, budget }: ProfileSummary =
@@ -61,7 +63,7 @@ export const sessionQuery = queryOptions({
 });
 
 export async function postAuth(
-  action: 'sign-up/email' | 'sign-in/email' | 'sign-out',
+  action: 'demo' | 'sign-up/email' | 'sign-in/email' | 'sign-out',
   fields: Record<string, string> = {},
 ) {
   const response = await fetch('/api/auth/' + action, {
@@ -72,8 +74,17 @@ export async function postAuth(
   }).catch(() => null);
 
   if (response?.ok) return;
+  if (!response || response.status >= 500)
+    throw new RequestError(
+      'Couldn’t reach your account. Please try again.',
+      response,
+    );
   if (response?.status === 429)
     throw new Error('Too many attempts. Wait a moment and try again.');
+  if (action === 'demo' && response?.status === 409)
+    throw new Error('Already signed in. Refresh to continue.');
+  if (action === 'demo')
+    throw new Error('Couldn’t start the demo. Please try again.');
   if (action === 'sign-in/email' && response?.status === 401)
     throw new Error('Check your email and password and try again.');
   if (action === 'sign-up/email' && response?.status === 422)

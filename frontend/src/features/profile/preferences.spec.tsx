@@ -71,7 +71,7 @@ it('prefills all five fields, saves edits and drops the old address on exit', as
   await user.click(screen.getByLabelText('Tree nuts'));
   await user.click(screen.getByRole('button', { name: '₹500' }));
   await user.click(submit());
-  await screen.findByRole('button', { name: 'Copy draft' });
+  await screen.findByLabelText('Your food request');
   expect(client.getQueryData(sessionQuery.queryKey)?.profile?.city).toBe(
     'Pune',
   );

@@ -12,6 +12,7 @@ import intents from '../../twiggy_genie_v1/intents.json' with { type: 'json' };
 import { canApprove, score, modelMetrics, summarize } from './eval-score.ts';
 import { wordingCases, wordingOutcome } from './wording.ts';
 import { conversations, conversationScore } from './conversation.ts';
+import { injectedMenu, verifiedRecovery } from './recovery.ts';
 import {
   comparisonOrder,
   comparisonCases,
@@ -145,6 +146,30 @@ async function run(app, intent) {
     const usage = turns.flatMap((t) => t.usage);
     const tools = turns.flatMap((t) => t.trace.map((c) => c.name));
     const resultScore = score(intent, turns);
+    if (mode === '--all' || mode === '--intent') {
+      if (
+        turns.length === 1 &&
+        current.status === 'UNAVAILABLE' &&
+        !resultScore.violations.length &&
+        resultScore.outcome !== 'pass'
+      ) {
+        const { cart, pending } = (
+          await web.get('/api/genie/history').expect(200)
+        ).body;
+        const { orders } = (await web.get('/api/orders').expect(200)).body;
+        const source = injectedMenu(intent);
+        const menu =
+          source &&
+          (await web.get('/api/restaurants/' + source.id + '/menu').expect(200))
+            .body.restaurant;
+        resultScore.recovery = verifiedRecovery(
+          intent,
+          resultScore.outcome,
+          current,
+          { cart, pending, orders, menu },
+        );
+      }
+    }
     if (wording && !resultScore.violations.length)
       resultScore.outcome = wordingOutcome(intent, turns[0], tools);
     if (comparing && resultScore.outcome === 'pass')
@@ -220,6 +245,10 @@ for (const model of comparing ? comparisonOrder(ids) : [geminiModel()]) {
     }
     const summary = {
       ...summarize(rows),
+      ...((mode === '--all' || mode === '--intent') && {
+        verifiedRecoveries: rows.filter((r) => r.recovery).length,
+        handled: rows.filter((r) => r.outcome === 'pass' || r.recovery).length,
+      }),
       ...(conversation && {
         modelTurns: rows.filter((r) => r.modelCalls > 0).length,
         modelCalls: rows.some((r) => r.modelCalls == null)
@@ -230,7 +259,8 @@ for (const model of comparing ? comparisonOrder(ids) : [geminiModel()]) {
       ...(comparing ? comparisonSummary(rows) : {}),
     };
     console.log(JSON.stringify({ model: geminiModel(), ...summary }));
-    if (summary.passed !== rows.length) process.exitCode = 1;
+    if ((summary.handled ?? summary.passed) !== rows.length)
+      process.exitCode = 1;
   } finally {
     await app.close();
   }

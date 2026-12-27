@@ -10,6 +10,7 @@ import {
 import {
   profiles,
   confirmations,
+  sharedOrderItems,
   user,
   session,
   account,
@@ -18,10 +19,11 @@ import {
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
-import { and, eq, gt } from 'drizzle-orm';
+import { and, eq, gt, inArray, or } from 'drizzle-orm';
 import type { Request } from 'express';
 import type { z } from 'zod';
 import { Database } from '../../database/database.service.js';
+import { demo } from './demo.js';
 import {
   cityName,
   type evalProfile,
@@ -85,7 +87,16 @@ export class IdentityService {
         schema: { user, session, account, verification },
       }),
       emailAndPassword: { enabled: true },
-      rateLimit: { enabled: true },
+      user: {
+        additionalFields: {
+          demoExpiresAt: { type: 'date', required: false, input: false },
+        },
+      },
+      plugins: [demo(database.db)],
+      rateLimit: {
+        enabled: true,
+        customRules: { '/demo': { window: 60, max: 5 } },
+      },
     });
     this.handler = toNodeHandler(this.auth);
   }
@@ -94,7 +105,11 @@ export class IdentityService {
     const current = await this.auth.api.getSession({
       headers: fromNodeHeaders(req.headers),
     });
-    if (!current) throw new UnauthorizedException();
+    if (
+      !current ||
+      (current.user.demoExpiresAt && current.user.demoExpiresAt <= new Date())
+    )
+      throw new UnauthorizedException();
     // An unfinished profile has no ID or ETag to detect a switch in another tab.
     const expected = req.headers['x-user-id'];
     if (expected !== undefined && expected !== current.user.id)
@@ -131,7 +146,19 @@ export class IdentityService {
           : insert.onConflictDoUpdate({ target: profiles.userId, set: data })
       ).returning();
       if (!row) throw new PreconditionFailedException('Profile already exists');
-      await tx.delete(confirmations).where(eq(confirmations.profileId, row.id));
+      // A contributor's new restrictions can also invalidate an owner's preview.
+      const contributed = tx
+        .select({ id: sharedOrderItems.sharedOrderId })
+        .from(sharedOrderItems)
+        .where(eq(sharedOrderItems.profileId, row.id));
+      await tx
+        .delete(confirmations)
+        .where(
+          or(
+            eq(confirmations.profileId, row.id),
+            inArray(confirmations.sharedOrderId, contributed),
+          ),
+        );
       return publicProfile(row);
     });
   }
@@ -142,12 +169,14 @@ export class IdentityService {
     return { token };
   }
 
-  async rotateToken(userId: string) {
+  async rotateToken(req: Request) {
+    const { user } = await this.webSession(req);
     const { token, fields } = issueToken();
+    if (user.demoExpiresAt) fields.tokenExpiresAt = user.demoExpiresAt;
     const [row] = await this.database.db
       .update(profiles)
       .set(fields)
-      .where(eq(profiles.userId, userId))
+      .where(eq(profiles.userId, user.id))
       .returning({ id: profiles.id });
     if (!row) throw new NotFoundException('Complete your profile first');
     return { token };

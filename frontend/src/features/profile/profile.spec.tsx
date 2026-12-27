@@ -62,7 +62,7 @@ it('saves the chosen restrictions and uses the refreshed session for the welcome
   await user.clear(price);
   await user.type(price, '450');
   await user.click(submit());
-  await screen.findByRole('button', { name: 'Copy draft' });
+  await screen.findByLabelText('Your food request');
   expect(save).toHaveBeenCalledTimes(1);
   const [request] = save.mock.calls[0];
   expect(request.headers).toMatchObject({
@@ -133,7 +133,7 @@ it('handles a stale setup and returns to login if the session expires', async ()
 
 it('skips setup for an existing profile even on a direct link', async () => {
   const { save } = setup('Mumbai');
-  await screen.findByRole('button', { name: 'Copy draft' });
+  await screen.findByLabelText('Your food request');
   expect(screen.queryByLabelText('Delivery address')).toBeNull();
   expect(save).not.toHaveBeenCalled();
 });

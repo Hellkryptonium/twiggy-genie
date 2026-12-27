@@ -1,4 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
+import { RequestError } from '../../lib/request';
 import { sessionQuery } from '../auth/session';
 
 export type Cart = {
@@ -30,7 +31,8 @@ export function cartQuery(profileId: string) {
       });
       if ([401, 404, 409].includes(response.status))
         await client.invalidateQueries({ queryKey: sessionQuery.queryKey });
-      if (!response.ok) throw new Error('Cart unavailable');
+      if (!response.ok)
+        throw new RequestError('Couldn’t load your cart.', response);
       return response.json();
     },
   });

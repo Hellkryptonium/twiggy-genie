@@ -1,12 +1,28 @@
-import { Check, CircleAlert, LoaderCircle, ShieldCheck } from 'lucide-react';
+import {
+  Check,
+  CircleAlert,
+  LoaderCircle,
+  Plus,
+  ShieldCheck,
+  Square,
+  Volume2,
+} from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import cloche from '../../assets/cloche.svg';
 import { Button } from '../../components/ui/Button';
+import { Approval } from '../cart/Approval';
 import { RequestDraft } from '../welcome/RequestDraft';
 import { ChatError, type Diagnostics, type Turn } from './chat';
 import { DishCards } from './DishCards';
 import { OrderTracker } from './OrderTracker';
 import type { useChat } from './useChat';
+import { useVoice } from './useVoice';
+
+function isPreview(turn: Turn) {
+  return (
+    turn.status === 'PREVIEW' || turn.status === 'SECOND_CONFIRMATION_REQUIRED'
+  );
+}
 
 const labels: Record<string, string> = {
   search_restaurants: 'Search restaurants',
@@ -69,13 +85,40 @@ function Exchange({
   turn,
   names,
   onAdd,
+  voice,
+  reveal,
   disabled = true,
 }: {
   turn: Turn;
   names: Map<string, string>;
   onAdd?: (message: string) => void;
+  voice?: ReturnType<typeof useVoice>;
+  reveal?: boolean;
   disabled?: boolean;
 }) {
+  const playing = voice?.speaking === turn;
+  const playback = voice?.canPlay && turn.reply && (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        className="inline-flex min-h-10 items-center gap-1.5 text-sm font-semibold text-terracotta enabled:hover:underline disabled:opacity-50"
+        disabled={disabled || voice.listening}
+        onClick={() => (playing ? voice.stop() : voice.play(turn))}
+      >
+        {playing ? (
+          <Square size={16} aria-hidden />
+        ) : (
+          <Volume2 size={16} aria-hidden />
+        )}
+        {playing ? 'Stop' : 'Listen'}
+      </button>
+      {voice.playbackError === turn && (
+        <span role="status" className="text-sm text-coffee/75">
+          Playback unavailable. The reply is still on screen.
+        </span>
+      )}
+    </div>
+  );
   return (
     <article className="space-y-3">
       <p className="ml-auto w-fit max-w-[88%] rounded-3xl rounded-br-md bg-[#f5e3ca] px-4 py-3 whitespace-pre-wrap">
@@ -86,33 +129,52 @@ function Exchange({
       </p>
       <div className="flex items-start gap-3">
         <img src={cloche} alt="Genie" className="mt-1 w-7 shrink-0" />
-        <div className="min-w-0 grow space-y-2">
-          {turn.trace.length > 0 && (
-            <ul aria-label="MCP activity" className="flex flex-wrap gap-1.5">
-              {turn.trace.map(({ name, ok }, i) => {
-                const Icon =
-                  ok === undefined ? LoaderCircle : ok ? Check : CircleAlert;
-                return (
-                  <li
-                    key={i}
-                    title={name}
-                    className={`inline-flex items-center gap-1.5 rounded-full border border-sand bg-porcelain px-2.5 py-1 text-xs font-semibold ${ok === false ? 'text-terracotta' : 'text-leaf'}`}
-                  >
-                    <Icon
-                      size={14}
-                      aria-hidden
-                      className={
-                        ok === undefined ? 'motion-safe:animate-spin' : ''
-                      }
-                    />
-                    {labels[name] ?? name}
-                    <span className={ok === false ? '' : 'sr-only'}>
-                      {ok === undefined ? 'Running' : ok ? 'Done' : 'Failed'}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
+        <div
+          data-reply
+          className={`min-w-0 grow space-y-2 ${reveal ? 'reply-arrival' : ''}`}
+        >
+          {(turn.trace.length > 0 || (!!turn.dishes?.length && playback)) && (
+            <div className="flex flex-wrap items-center justify-between gap-x-2">
+              {turn.trace.length > 0 && (
+                <ul
+                  aria-label="MCP activity"
+                  className="flex flex-wrap gap-1.5"
+                >
+                  {turn.trace.map(({ name, ok }, i) => {
+                    const Icon =
+                      ok === undefined
+                        ? LoaderCircle
+                        : ok
+                          ? Check
+                          : CircleAlert;
+                    return (
+                      <li
+                        key={i}
+                        title={name}
+                        className={`inline-flex items-center gap-1.5 rounded-full border border-sand bg-porcelain px-2.5 py-1 text-xs font-semibold ${ok === false ? 'text-terracotta' : 'text-leaf'}`}
+                      >
+                        <Icon
+                          size={14}
+                          aria-hidden
+                          className={
+                            ok === undefined ? 'motion-safe:animate-spin' : ''
+                          }
+                        />
+                        {labels[name] ?? name}
+                        <span className={ok === false ? '' : 'sr-only'}>
+                          {ok === undefined
+                            ? 'Running'
+                            : ok
+                              ? 'Done'
+                              : 'Failed'}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {!!turn.dishes?.length && playback}
+            </div>
           )}
           {turn.wait ? (
             <WaitStatus wait={turn.wait} />
@@ -120,14 +182,25 @@ function Exchange({
             <>
               {turn.status === 'CLARIFY' && <p>{turn.reply.split('\n')[0]}</p>}
               {turn.status === 'MATCHES' &&
-                turn.reply.startsWith('I found these eligible dishes') && (
+                turn.reply.split('\n').length > turn.dishes.length && (
                   <p>{turn.reply.split('\n')[0]}</p>
                 )}
               <DishCards
                 dishes={turn.dishes}
+                limits={turn.status === 'MATCHES' ? turn.limits : undefined}
                 onAdd={turn.status === 'CLARIFY' ? undefined : onAdd}
                 disabled={disabled}
               />
+              {turn.weather_used && (
+                <a
+                  href="https://open-meteo.com/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-block text-xs text-coffee/75 underline underline-offset-2"
+                >
+                  Weather by Open-Meteo
+                </a>
+              )}
               {turn.status === 'CLARIFY' && onAdd && (
                 <Button disabled={disabled} onClick={() => onAdd('first one')}>
                   Replace item
@@ -145,9 +218,19 @@ function Exchange({
               {turn.reply || 'Working on your request…'}
             </p>
           )}
+          {turn.can_show_more && onAdd && (
+            <Button
+              variant="outline"
+              disabled={disabled}
+              onClick={() => onAdd('Show more')}
+            >
+              Show more
+            </Button>
+          )}
           {turn.status === 'PLACED' && turn.order_id && (
             <OrderTracker key={turn.order_id} orderId={turn.order_id} />
           )}
+          {!turn.dishes?.length && playback}
           <Usage data={turn.diagnostics} />
           {turn.can_browse && onAdd && (
             <Button
@@ -172,6 +255,12 @@ export function ChatPanel({
   children: ReactNode;
 }) {
   const { history, turns, live, send, active, submit, disabled, busy } = chat;
+  const voice = useVoice(disabled);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const { speaking, stop } = voice;
+  useEffect(() => {
+    if (speaking && isPreview(speaking) && !active) stop();
+  }, [speaking, active, stop]);
   const log = useRef<HTMLDivElement>(null);
   const empty = !turns.length && !live;
   const last = turns.at(-1);
@@ -186,15 +275,15 @@ export function ChatPanel({
     // Start with the first suggestion even when the list is taller than the panel.
     if (!live && last?.dishes?.length) {
       const list = view.querySelector<HTMLElement>(
-        last.status === 'CLARIFY'
+        last.status === 'CLARIFY' || last.dishes.length === 1
           ? 'article:last-of-type'
-          : 'article:last-of-type ol',
+          : 'article:last-of-type [data-reply]',
       );
       if (list) {
         view.scrollTop +=
           list.getBoundingClientRect().top -
           view.getBoundingClientRect().top -
-          44;
+          8;
         return;
       }
     }
@@ -206,63 +295,110 @@ export function ChatPanel({
         children
       ) : (
         <div className="mb-4 w-full text-left">
-          <h1 className="border-b border-sand pb-3 font-display text-2xl font-bold tracking-tight">
-            Chat with <em className="text-terracotta">Genie</em>
-          </h1>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 border-b border-sand pb-1">
+            <h1 className="font-display text-2xl font-bold tracking-tight">
+              <span className="max-sm:sr-only">Chat with </span>
+              <em className="text-terracotta">Genie</em>
+            </h1>
+            <div className="flex items-center gap-3 sm:gap-4">
+              <Button
+                variant="outline"
+                title="Reset chat filters and keep your messages and cart"
+                disabled={disabled || voice.listening}
+                onClick={() => {
+                  stop();
+                  setConfirmClear(false);
+                  submit('New chat');
+                }}
+              >
+                <Plus size={16} aria-hidden />
+                New chat
+              </Button>
+              <button
+                type="button"
+                className="min-h-11 text-sm font-semibold text-terracotta hover:underline disabled:opacity-55"
+                disabled={disabled || voice.listening}
+                aria-expanded={confirmClear}
+                onClick={() => setConfirmClear(!confirmClear)}
+              >
+                Clear chat
+              </button>
+            </div>
+          </div>
+          {confirmClear && (
+            <div className="mt-2 rounded-xl border border-sand bg-porcelain p-3 text-sm">
+              <p>
+                Delete your messages and reset chat preferences? Your cart,
+                saved profile and orders will stay. You’ll need to review your
+                cart again.
+              </p>
+              <div className="mt-2 flex gap-2">
+                <Button
+                  disabled={disabled}
+                  onClick={() => {
+                    stop();
+                    setConfirmClear(false);
+                    chat.clear.mutate();
+                  }}
+                >
+                  Delete messages
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => setConfirmClear(false)}
+                >
+                  Keep chat
+                </Button>
+              </div>
+            </div>
+          )}
+          {chat.clear.isError && (
+            <p role="alert">
+              Couldn’t confirm the chat was cleared. Check your connection and
+              refresh.
+            </p>
+          )}
           <div
             role="log"
             aria-label="Conversation"
             ref={log}
-            className="h-[clamp(16rem,49dvh,36rem)] space-y-6 overflow-y-auto py-4 pr-2 [overflow-wrap:anywhere]"
+            className="h-[clamp(16rem,45dvh,36rem)] space-y-6 overflow-y-auto py-4 pr-2 [overflow-wrap:anywhere] sm:h-[clamp(16rem,49dvh,36rem)]"
           >
             {turns.map((turn, i) => (
               <Exchange
                 key={i}
                 turn={turn}
+                reveal={
+                  turn === last &&
+                  !!send.data &&
+                  ['MATCHES', 'CHAT', 'CLARIFY'].includes(turn.status ?? '')
+                }
                 names={names}
+                voice={
+                  !isPreview(turn) || (turn === last && active)
+                    ? voice
+                    : undefined
+                }
                 onAdd={turn === last ? submit : undefined}
                 disabled={disabled}
               />
             ))}
             {live && <Exchange turn={live} names={names} />}
             {!live && active && (
-              <div
-                className="ml-10 flex flex-wrap items-center gap-2"
-                aria-label="Checkout approval"
-                role="group"
-              >
-                {active.cart.total > 2000 && (
-                  <p className="w-full text-sm font-semibold text-terracotta">
-                    {active.second
-                      ? 'Final confirmation'
-                      : 'Orders above ₹2,000 need two approvals.'}
-                  </p>
-                )}
-                <Button disabled={disabled} onClick={() => submit('yes')}>
-                  {active.second
-                    ? 'Confirm again'
-                    : active.cart.total > 2000
-                      ? 'Continue'
-                      : 'Place order'}{' '}
-                  · ₹{active.cart.total.toLocaleString('en-IN')}
-                </Button>
-                <Button
-                  variant="outline"
+              <div className="ml-10">
+                <Approval
+                  total={active.cart.total}
+                  second={active.second}
                   disabled={disabled}
-                  onClick={() => submit('no')}
-                >
-                  Decline
-                </Button>
+                  submit={submit}
+                />
               </div>
             )}
-            {!live &&
-              !active &&
-              (last?.status === 'PREVIEW' ||
-                last?.status === 'SECOND_CONFIRMATION_REQUIRED') && (
-                <p className="text-sm text-terracotta">
-                  Past preview. Choose Review order to check the latest cart.
-                </p>
-              )}
+            {!live && !active && last && isPreview(last) && (
+              <p className="text-sm text-terracotta">
+                Past preview. Choose Review order to check the latest cart.
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -273,7 +409,9 @@ export function ChatPanel({
       )}
       {history.isError && (
         <p role="alert" className="mb-3">
-          Couldn’t load chat.{' '}
+          {history.error instanceof ChatError
+            ? history.error.message
+            : 'Couldn’t load chat.'}{' '}
           <button
             type="button"
             className="text-terracotta underline"
@@ -305,6 +443,7 @@ export function ChatPanel({
         </div>
       )}
       <RequestDraft
+        voice={voice}
         busy={busy}
         disabled={!history.isSuccess}
         showIdeas={empty}

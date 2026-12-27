@@ -107,6 +107,7 @@ export async function followUp(
   context: Context,
   limits: ReturnType<typeof requestLimits>,
   call: CallTool,
+  hinglish = false,
 ): Promise<FollowUp | undefined> {
   const intent = parse(message, context);
   delete context.question;
@@ -121,22 +122,31 @@ export async function followUp(
   const clarify = (options: Option[], source?: string) => {
     context.question = { action, ids: options.map((o) => o.id), source };
     return ask(
-      'Which dish do you mean? ' +
+      (hinglish
+        ? 'Kaunsi dish ki baat kar rahe hain? '
+        : 'Which dish do you mean? ') +
         options.map((o, i) => `${i + 1}. ${o.name} (${o.id})`).join(', '),
     );
   };
   if (action.kind === 'add' && !context.choices.length)
     return ask(
-      'There are no current suggestions. Which dish should I look for?',
+      hinglish
+        ? 'Abhi koi option nahi hai. Kaunsi dish dikhaun?'
+        : 'There are no current suggestions. Which dish should I look for?',
     );
   const current = await call('view_cart');
   if (!current)
     return { status: 'BLOCKED', reply: 'I couldn’t load your cart.' };
   const cart = cartOutput.parse(current);
+  const budget = Math.min(cart.budget, limits.constraints.max ?? Infinity);
   const lines = cart.items.map((i) => ({ ...i, id: i.dish_id }));
   const options = action.kind === 'add' ? context.choices : lines;
   if (!options.length)
-    return ask('Which dish would you like to add to your empty cart?');
+    return ask(
+      hinglish
+        ? 'Cart khaali hai. Kaunsi dish add karni hai?'
+        : 'Which dish would you like to add to your empty cart?',
+    );
   if (ids && !source && ids.some((id) => !options.some((o) => o.id === id)))
     return ask('The options changed. Which dish do you mean?');
   const candidates =
@@ -158,6 +168,21 @@ export async function followUp(
   if (action.kind === 'set') {
     if (!action.quantity || action.quantity < 1 || action.quantity > 99)
       return ask('How many would you like, from 1 to 99?');
+    if (
+      lines.find((item) => item.id === dish_id)?.quantity === action.quantity &&
+      limits.fits(cart)
+    )
+      return { status: 'UNCHANGED', reply: 'Quantity is already correct.' };
+    if (hinglish) {
+      const line = lines.find((item) => item.id === dish_id)!;
+      const total =
+        cart.total - line.subtotal + action.quantity * line.unit_price;
+      if (total > budget)
+        return {
+          status: 'BLOCKED',
+          reply: `Total ₹${total} ho jayega, jo ₹${budget} ke budget se zyada hai. Quantity nahi badli.`,
+        };
+    }
     return {
       tool: 'update_cart_item',
       args: { dish_id, quantity: action.quantity },
@@ -187,17 +212,17 @@ export async function followUp(
     if (!selected) return unavailable();
     const quantity = choice?.quantity ?? 1;
     if (cart.items.length) {
-      const budget = Math.min(cart.budget, limits.constraints.max ?? Infinity);
       const remaining = Math.max(0, budget - cart.total);
-      if (cart.total + quantity * selected.price > budget)
+      if (cart.total + quantity * selected.price > budget) {
+        context.offerReplacement = true;
         return ask(
           `Your cart totals ₹${cart.total}, leaving ₹${remaining} under your ₹${budget} limit. Adding ${quantity} × ${selected.name} would exceed it. Would you like to replace an item instead?`,
         );
+      }
     }
     return { tool: 'add_to_cart', args: { dish_id, restaurant_id, quantity } };
   }
   const line = lines.find((i) => i.id === dish_id)!;
-  const budget = Math.min(cart.budget, limits.constraints.max ?? Infinity);
   const replacements = eligible.filter(
     (d) =>
       d.id !== dish_id &&

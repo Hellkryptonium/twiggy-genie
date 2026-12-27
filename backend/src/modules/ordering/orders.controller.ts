@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   Controller,
   HttpCode,
   Inject,
@@ -46,6 +47,15 @@ export class OrdersController {
       (await this.identity.profile(req)).id,
       parseInput(placeInput, body),
     );
+  }
+
+  @Get()
+  async recent(@Req() req: Request) {
+    const { id } = await this.identity.profile(req);
+    const expected = req.get('X-Profile-Id');
+    if (expected !== undefined && expected !== id)
+      throw new ConflictException('Active profile changed');
+    return this.orders.recent(id);
   }
 
   @Get(':order_id')

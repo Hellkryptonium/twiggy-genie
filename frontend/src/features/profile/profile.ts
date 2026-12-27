@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query';
 import { Drumstick, Egg, Leaf, Sprout } from 'lucide-react';
 import { sessionQuery } from '../auth/session';
+import { RequestError } from '../../lib/request';
 
 export const cities = [
   'Bengaluru',
@@ -56,7 +57,8 @@ export function preferencesQuery(profileId: string | null) {
       if (response.status === 401 || response.status === 404)
         await client.invalidateQueries({ queryKey: sessionQuery.queryKey });
       const tag = response.headers.get('ETag');
-      if (!response.ok || !tag) throw new Error('Preferences unavailable');
+      if (!response.ok || !tag)
+        throw new RequestError('We couldn’t load your preferences.', response);
       const profile: SavedProfile = await response.json();
       if (profile.id !== profileId) {
         await client.invalidateQueries({ queryKey: sessionQuery.queryKey });
@@ -109,6 +111,9 @@ export async function saveProfile(
   if (response?.status === 400)
     throw new Error('Check your delivery details, diet and budget.');
   if (!response?.ok)
-    throw new Error('Couldn’t save your profile. Please try again.');
+    throw new RequestError(
+      'Couldn’t save your profile. Please try again.',
+      response,
+    );
   return 'saved';
 }

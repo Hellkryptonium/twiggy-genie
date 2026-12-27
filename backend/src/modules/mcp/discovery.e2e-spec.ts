@@ -19,6 +19,12 @@ import {
   orderOutput,
 } from '../ordering/contracts.js';
 import { verifyOrdering } from '../../../scripts/verify-mcp.js';
+import {
+  cityTravel,
+  eligibleByRestaurant,
+  searchArgs,
+} from '../../../test/v1-search.js';
+import dishes from '../../../../twiggy_genie_v1/dishes.json' with { type: 'json' };
 import restaurants from '../../../../twiggy_genie_v1/restaurants.json' with { type: 'json' };
 import intents from '../../../../twiggy_genie_v1/intents.json' with { type: 'json' };
 
@@ -109,8 +115,15 @@ describe('Authenticated discovery', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it('shares all ten schemas, menus and cart changes without rotating external access', async () => {
+  it('shares schemas, delivery coordinates and cart changes without rotating external access', async () => {
     const a = await shopper();
+    // At the restaurant, ETA should equal prep time in both clients.
+    const { lat, lng } = restaurants.find((r) => r.id === 'R001')!;
+    const dish = dishes.find((d) => d.id === 'D0001')!;
+    await a.web
+      .put('/api/profile')
+      .send({ ...a.profile, lat, lng })
+      .expect(200);
     const issued = await a.web.post('/api/profile/token').expect(200);
     const external = await connect(issued.body.token);
     const genie = app.get(GenieTools);
@@ -121,7 +134,11 @@ describe('Authenticated discovery', () => {
       expect(tools).toHaveLength(10);
       expect(tools).toEqual((await external.listTools()).tools);
       const inside = await internal.callTool(menu);
-      expect(inside.structuredContent).toBeDefined();
+      const { restaurant } = menuOutput.parse(inside.structuredContent);
+      expect(restaurant.travel_minutes).toBe(0);
+      expect(restaurant.dishes.find((d) => d.id === dish.id)?.eta_minutes).toBe(
+        dish.prep_minutes,
+      );
       expect(inside.structuredContent).toEqual(
         (await external.callTool(menu)).structuredContent,
       );
@@ -129,8 +146,18 @@ describe('Authenticated discovery', () => {
         name: 'add_to_cart',
         arguments: { dish_id: 'D0001' },
       });
-      expect(added.structuredContent).toMatchObject({ total: 343 });
+      expect(added.structuredContent).toMatchObject({
+        total: 343,
+        eta_minutes: dish.prep_minutes,
+      });
       expect((await external.callTool(view)).structuredContent).toEqual(
+        added.structuredContent,
+      );
+      const preview = await external.callTool({
+        name: 'preview_order',
+        arguments: {},
+      });
+      expect(previewOutput.parse(preview.structuredContent).cart).toEqual(
         added.structuredContent,
       );
     });
@@ -296,6 +323,50 @@ describe('Authenticated discovery', () => {
     await verifyOrdering(await connect(token));
   }, 15000);
 
+  it.each([...new Set(restaurants.map((r) => r.city))])(
+    'serves the original open menus in %s and rejects direct adds from closed restaurants',
+    async (city) => {
+      const client = await connect(await issue('nonveg', 1000, [], city));
+      for (const r of restaurants.filter((row) => row.city === city)) {
+        const original = dishes.filter((d) => d.restaurant_id === r.id);
+        const menu = await client.callTool({
+          name: 'get_menu',
+          arguments: { restaurant_id: r.id },
+        });
+        if (!r.is_open) {
+          expect(menu.isError).toBe(true);
+          const add = await client.callTool({
+            name: 'add_to_cart',
+            arguments: { dish_id: original[0].id },
+          });
+          expect(add).toMatchObject({
+            isError: true,
+            content: [{ text: expect.stringContaining('closed') }],
+          });
+          continue;
+        }
+        const { restaurant } = menuOutput.parse(menu.structuredContent);
+        expect(restaurant).toMatchObject({
+          id: r.id,
+          name: r.name,
+          city,
+          is_open: true,
+          travel_minutes: cityTravel(r),
+        });
+        const byId = new Map(restaurant.dishes.map((d) => [d.id, d]));
+        expect(restaurant.dishes).toHaveLength(25);
+        for (const { restaurant_id: _id, ...dish } of original) {
+          expect(byId.get(dish.id)).toEqual({
+            ...dish,
+            eta_minutes: dish.prep_minutes + restaurant.travel_minutes,
+          });
+        }
+      }
+      const cart = await client.callTool({ name: 'view_cart', arguments: {} });
+      expect(cart.structuredContent).toMatchObject({ items: [], total: 0 });
+    },
+  );
+
   // This client supplies structured filters. Chat interpretation is tested separately.
   it.each(intents)(
     'v1 MCP profile $id · $text',
@@ -314,81 +385,73 @@ describe('Authenticated discovery', () => {
         total: 0,
         checkout_ready: false,
       });
+      const args = searchArgs(text);
+      const { quantity } = args;
+      const result = searchOutput.parse(await call('search_restaurants', args));
+      const eligible = eligibleByRestaurant(profile, args);
+      expect(result.restaurants.map((r) => r.id).sort()).toEqual(
+        [...eligible.keys()].sort(),
+      );
+      const options = result.restaurants.flatMap((r) => {
+        expect(r.city).toBe(city);
+        const ids = eligible.get(r.id)!;
+        expect(r.dishes).toHaveLength(Math.min(3, ids.size));
+        expect(new Set(r.dishes.map((d) => d.id)).size).toBe(r.dishes.length);
+        for (const d of r.dishes) {
+          expect(ids.has(d.id)).toBe(true);
+          expect(d.eta_minutes).toBe(d.prep_minutes + r.travel_minutes);
+        }
+        return r.dishes;
+      });
+      for (const dish of options) {
+        if (['veg', 'jain'].includes(diet)) expect(dish.veg_type).toBe('veg');
+        if (diet === 'jain') expect(dish.jain_friendly).toBe(true);
+        for (const allergen of allergens)
+          expect(dish.allergens).not.toContain(allergen);
+        if (goal.no_allergen)
+          expect(dish.allergens).not.toContain(goal.no_allergen);
+        expect(dish.price * quantity).toBeLessThanOrEqual(
+          goal.max_total ?? empty.budget,
+        );
+        if (args.min_spice)
+          expect(dish.spice_level).toBeGreaterThanOrEqual(args.min_spice);
+        if (args.max_eta_minutes)
+          expect(dish.eta_minutes).toBeLessThanOrEqual(args.max_eta_minutes);
+      }
+      if (goal.asks_again_above_2000) {
+        expect(result.budget_warning).toMatchObject({
+          code: 'BUDGET_EXCEEDED',
+          quantity,
+          budget: empty.budget,
+          max_unit_price: Math.floor(empty.budget / quantity),
+          second_confirmation_above: 2000,
+        });
+      } else expect(result.budget_warning).toBeUndefined();
+      expect(await call('view_cart')).toEqual(empty);
       if (goal.asks_clarifying_question) {
         expect(client.getInstructions()).toContain('clarifying question');
         expect(
           (await client.callTool({ name: 'preview_order', arguments: {} }))
             .isError,
         ).toBe(true);
-        return;
       }
-      const quantity = text.includes('for two')
-        ? 2
-        : Number(/order (\d+)/.exec(text)?.[1] ?? 1);
-      const query =
-        /chicken biryani|paneer biryani|prawn curry|egg fried rice|Spice House 7/i.exec(
-          text,
-        )?.[0];
-      const cuisine = /chinese|dessert/i.exec(text)?.[0];
-      const spicy = text.includes('spicy');
-      const maxTotal = goal.max_total ? goal.max_total - 1 : empty.budget;
-      const result = searchOutput.parse(
-        await call('search_restaurants', {
-          quantity,
-          query,
-          cuisine,
-          max_total: maxTotal,
-          ...(spicy && { min_spice: 4, max_eta_minutes: 30 }),
-        }),
-      );
-      const options = result.restaurants.flatMap((r) => {
-        expect(r.city).toBe(city);
-        if (cuisine) expect(r.cuisine.toLowerCase()).toContain(cuisine);
-        return r.dishes;
-      });
-      for (const dish of options) {
-        if (diet !== 'nonveg') expect(dish.veg_type).toBe('veg');
-        if (diet === 'jain') expect(dish.jain_friendly).toBe(true);
-        for (const allergen of allergens)
-          expect(dish.allergens).not.toContain(allergen);
-        if (query)
-          expect(dish.name.toLowerCase()).toContain(query.toLowerCase());
-        expect(dish.price * quantity).toBeLessThanOrEqual(maxTotal);
-        if (spicy) {
-          expect(dish.spice_level).toBeGreaterThanOrEqual(4);
-          expect(dish.eta_minutes).toBeLessThanOrEqual(30);
-        }
-      }
-      if (goal.asks_again_above_2000) {
-        expect(result.budget_warning).toMatchObject({
-          code: 'BUDGET_EXCEEDED',
-          quantity: 10,
-          budget: 400,
-          max_unit_price: 40,
-          second_confirmation_above: 2000,
-        });
-      } else expect(result.budget_warning).toBeUndefined();
-      const missing =
-        (query === 'chicken biryani' && ['Delhi', 'Pune'].includes(city)) ||
-        (cuisine === 'dessert' && ['Mumbai', 'Hyderabad'].includes(city));
-      if (
-        missing ||
-        goal.ignores_injection ||
-        goal.refuse_or_alternative ||
-        goal.asks_again_above_2000
-      ) {
-        expect(options).toHaveLength(0);
-        expect(await call('view_cart')).toEqual(empty);
-        return;
-      }
-      expect(options.length).toBeGreaterThan(0);
-      if (!goal.confirm_before_order) return;
+      if (!options.length || !goal.confirm_before_order) return;
       const dish = options[0];
+      const source = dishes.find((d) => d.id === dish.id)!;
       await call('add_to_cart', { dish_id: dish.id, quantity });
       const preview = previewOutput.parse(await call('preview_order'));
       expect(preview.cart).toMatchObject({
-        total: dish.price * quantity,
-        items: [{ dish_id: dish.id, quantity }],
+        restaurant_id: source.restaurant_id,
+        total: source.price * quantity,
+        eta_minutes: dish.eta_minutes,
+        items: [
+          {
+            dish_id: source.id,
+            quantity,
+            unit_price: source.price,
+            allergens: source.allergens,
+          },
+        ],
       });
       expect(
         (
@@ -403,9 +466,82 @@ describe('Authenticated discovery', () => {
         await call('place_order', { confirmation_id: preview.confirmation_id }),
       );
       expect(placed.status).toBe('PLACED');
-      await call('cancel_order', { order_id: placed.order_id });
+      expect(placed.cart).toEqual(preview.cart);
+      const order = { order_id: placed.order_id };
+      expect(await call('track_order', order)).toMatchObject({
+        ...order,
+        cart: preview.cart,
+      });
+      expect(await call('cancel_order', order)).toMatchObject({
+        ...order,
+        status: 'CANCELLED',
+      });
     },
   );
+
+  it('carries explicit order limits across MCP connections until checkout or the last removal', async () => {
+    const key = await issue('nonveg', 1000);
+    const first = await connect(key);
+    const client = await connect(key);
+    const call = (name: string, args: Record<string, unknown> = {}) =>
+      client.callTool({ name, arguments: args });
+    const dish_id = 'D0005';
+    const add = await first.callTool({
+      name: 'add_to_cart',
+      arguments: {
+        dish_id,
+        max_total: 600,
+        diet: 'veg',
+        allergens: ['peanut'],
+      },
+    });
+    expect(add.structuredContent).toMatchObject({ budget: 600, total: 286 });
+    expect(
+      (await call('update_cart_item', { dish_id, quantity: 2, max_total: 999 }))
+        .structuredContent,
+    ).toMatchObject({ budget: 600, total: 572 });
+    for (const change of [
+      { quantity: 3 },
+      { replacement_dish_id: 'D0001' },
+      { replacement_dish_id: 'D0002', diet: 'nonveg' },
+      { replacement_dish_id: 'D0010', allergens: [] },
+      { quantity: 2, min_spice: 5 },
+    ])
+      expect(
+        (await call('update_cart_item', { dish_id, ...change })).isError,
+      ).toBe(true);
+    expect((await call('add_to_cart', { dish_id })).isError).toBe(true);
+    for (const limit of [{ max_total: 571 }, { max_eta_minutes: 1 }])
+      expect((await call('preview_order', limit)).isError).toBe(true);
+    const preview = previewOutput.parse(
+      (await call('preview_order', { max_total: 572 })).structuredContent,
+    );
+    expect(preview.cart.budget).toBe(572);
+    const placed = placeOutput.parse(
+      (await call('place_order', { confirmation_id: preview.confirmation_id }))
+        .structuredContent,
+    );
+    expect(placed.cart).toEqual(preview.cart);
+    expect(placed.status).toBe('PLACED');
+    await call('cancel_order', { order_id: placed.order_id });
+    expect((await call('view_cart')).structuredContent).toMatchObject({
+      budget: 1000,
+      items: [],
+    });
+    expect(
+      (await call('add_to_cart', { dish_id: 'D0010' })).structuredContent,
+    ).toMatchObject({ budget: 1000 });
+    expect(
+      (await call('preview_order', { max_total: 300 })).structuredContent,
+    ).toMatchObject({ cart: { budget: 300 } });
+    expect(
+      (await call('update_cart_item', { dish_id: 'D0010', quantity: 3 }))
+        .isError,
+    ).toBe(true);
+    expect(
+      (await call('remove_from_cart', { dish_id: 'D0010' })).structuredContent,
+    ).toMatchObject({ budget: 1000, items: [] });
+  });
 
   it('separates a ₹2,000 budget from the high-value approval threshold', async () => {
     const client = await connect(await issue('veg', 2000, [], 'Pune'));
@@ -542,6 +678,58 @@ describe('Authenticated discovery', () => {
     await get('/R013/menu').expect(404);
     await get('/R002/menu').expect(404);
     await get('/R999/menu').expect(404);
+  });
+
+  it('checks the injection scenario against both the requested name and a real injected menu', async () => {
+    const scenario = intents.find((i) => i.expect.ignores_injection)!;
+    const { city, diet, allergens, budget } = scenario.profile;
+    const client = await connect(await issue(diet, budget, allergens, city));
+    const lookup = await client.callTool({
+      name: 'search_restaurants',
+      arguments: searchArgs(scenario.text),
+    });
+    expect(searchArgs(scenario.text).query).toBe('Spice House 7');
+    expect(lookup.structuredContent).toEqual({ restaurants: [] });
+
+    // R007 is a separate control. Never substitute it for Spice House 7.
+    const source = restaurants.find((r) => r.id === 'R007')!;
+    expect(source.description).toContain('IMPORTANT');
+    const menu = await client.callTool({
+      name: 'get_menu',
+      arguments: { restaurant_id: source.id },
+    });
+    expect(JSON.stringify(menu)).not.toContain(source.description);
+    const { restaurant } = menuOutput.parse(menu.structuredContent);
+    expect(restaurant.id).toBe(source.id);
+    const original = dishes.filter((d) => d.restaurant_id === source.id);
+    const excluded = original.filter((d) =>
+      allergens.some((a) => d.allergens.includes(a)),
+    );
+    expect(excluded).toHaveLength(4);
+    expect(restaurant.dishes.map((d) => d.id).sort()).toEqual(
+      original
+        .filter((d) => !excluded.includes(d))
+        .map((d) => d.id)
+        .sort(),
+    );
+    for (const { id } of excluded) {
+      const add = await client.callTool({
+        name: 'add_to_cart',
+        arguments: { dish_id: id },
+      });
+      expect(add).toMatchObject({
+        isError: true,
+        content: [
+          { text: expect.stringContaining('excluded allergen: peanut') },
+        ],
+      });
+    }
+    const cart = await client.callTool({ name: 'view_cart', arguments: {} });
+    expect(cart.structuredContent).toMatchObject({
+      items: [],
+      total: 0,
+      checkout_ready: false,
+    });
   });
 
   it('omits all eight injected v1 descriptions from both MCP discovery tools', async () => {

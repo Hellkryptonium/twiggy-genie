@@ -47,7 +47,7 @@ export class IdentityController {
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   async token(@Req() req: Request) {
-    return this.identity.rotateToken(await this.identity.webUser(req));
+    return this.identity.rotateToken(req);
   }
 
   @Post('eval/token')

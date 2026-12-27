@@ -2,8 +2,10 @@ import { isIP } from 'node:net';
 import { RequestMethod, type INestApplication } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import { IdentityService } from './modules/identity/identity.service.js';
+import { ApiErrors, observeApi } from './api-errors.js';
 
 export function configureApp(app: INestApplication) {
+  app.useGlobalFilters(new ApiErrors(app.getHttpAdapter()));
   app.setGlobalPrefix('api', {
     exclude: [{ path: 'mcp', method: RequestMethod.ALL }],
   });
@@ -12,6 +14,7 @@ export function configureApp(app: INestApplication) {
   // Better Auth reads the original request stream before Nest's JSON parser.
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'private, no-store');
+    if (req.path.startsWith('/api/')) observeApi(req, res);
     if (req.headers.origin && req.headers.origin !== identity.origin) {
       return res.status(403).json({ message: 'Untrusted origin' });
     }

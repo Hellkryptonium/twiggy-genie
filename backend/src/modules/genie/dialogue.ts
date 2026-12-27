@@ -1,7 +1,7 @@
 import type { Profile } from '../identity/profile.js';
 import type { Context } from './conversation.js';
 
-// Only short, complete social messages skip Gemini. "Hi, find a dosa" is a search.
+// Match complete messages only. "Hi, find a dosa" is a search.
 export function quickTopic(message: string) {
   const normalized = message
     .toLowerCase()
@@ -39,6 +39,8 @@ export function quickTopic(message: string) {
     )
   )
     return 'PREFERENCES';
+  if (/^(show (me )?)?(my (recent )?orders|recent orders)$/.test(text))
+    return 'ORDERS';
 }
 
 // An explicit request for a question or a comparison of displayed prices
@@ -77,7 +79,7 @@ export function explain(topic: string, profile: Profile, context: Context) {
     case 'ABOUT':
       return `I’m Twiggy Genie, your food ordering assistant. I can help you pick something in ${city} within ${limit}. You’ll see the total before you decide.`;
     case 'HELP':
-      return `I can find dishes in ${city}, compare prices and delivery times, and help you edit your cart. I’ll ask before placing a simulated order.\n${context.choices.length ? end : 'Try “Find a meal under ' + limit + '” or tell me a dish you like.'}`;
+      return `I can find dishes in ${city}, compare prices and delivery times, and help you edit your cart. I’ll ask before placing a simulated order.\n${context.choices.length ? end : 'Try “Find a meal under ' + limit + '” or tell me a dish you like.'} After ordering a dish twice, try “my usual” or add “from” and the restaurant name.`;
     case 'THANKS':
       return context.choices.length
         ? 'You’re welcome! Take your time choosing.'
@@ -102,10 +104,10 @@ export function explain(topic: string, profile: Profile, context: Context) {
     }
     case 'CHECKOUT':
       return 'Choose Review order to see your items, total and delivery estimate. I’ll wait for your approval. Above ₹2,000 I’ll ask twice. Orders are simulated, so you won’t be charged.';
+    case 'ORDERS':
+      return 'Open Recent orders near your food profile to see your last five orders. Choose Track order for live updates on an active delivery.';
     case 'TRACKING':
       return 'After you place a simulated order, follow the tracking card under the order in chat. If you reload, it checks the latest stage again.';
-    case 'COMPARE':
-      return clarify(profile, context);
     case 'OFF_TOPIC':
       return `I’m best at helping you order food. Want to explore some dishes in ${city}?`;
   }

@@ -1,13 +1,14 @@
-import type { INestApplication } from '@nestjs/common';
+import { type INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { profiles, confirmations, orders } from '@twiggy/database';
 import { createHash } from 'node:crypto';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { DrizzleQueryError, eq, inArray, sql } from 'drizzle-orm';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '../../app.module.js';
 import { configureApp } from '../../configure-app.js';
 import { Database } from '../../database/database.service.js';
+import { CartService } from './cart.service.js';
 
 describe('Ordering over HTTP', () => {
   let app: INestApplication<App>;
@@ -57,6 +58,7 @@ describe('Ordering over HTTP', () => {
           signal: AbortSignal.timeout(10000),
         }),
       preview: () => post('orders/preview'),
+      recent: () => auth(api.get('/api/orders')),
       track: (id: string) => auth(api.get('/api/orders/' + id)),
       cancel: (id: string) => post('orders/' + id + '/cancel'),
       place: (confirmation_id: string, confirm_high_value = false) =>
@@ -69,6 +71,84 @@ describe('Ordering over HTTP', () => {
       remove: (dish: string) => auth(api.delete('/api/cart/items/' + dish)),
     };
   }
+
+  it('lists only the five newest owned receipts with status and a public snapshot', async () => {
+    await request(app.getHttpServer()).get('/api/orders').expect(401);
+    const a = await shopper();
+    const b = await shopper();
+    await a.recent().set('X-Profile-Id', 'different').expect(409);
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      await a.add('D0001', 2).expect(200);
+      const { confirmation_id } = (await a.preview().expect(200)).body;
+      const { order_id } = (await a.place(confirmation_id).expect(200)).body;
+      ids.unshift(order_id);
+      if (i < 5)
+        await db
+          .update(orders)
+          .set({ placedAt: new Date(1000 * i) })
+          .where(eq(orders.id, order_id));
+    }
+    await a.cancel(ids[0]).expect(200);
+    const latest = (await a.track(ids[0]).expect(200)).body;
+    const list = (await a.recent().expect(200)).body.orders;
+    expect(list.map((o: { order_id: string }) => o.order_id)).toEqual(
+      ids.slice(0, 5),
+    );
+    expect(list[0]).toEqual({
+      order_id: ids[0],
+      placed_at: latest.placed_at,
+      status: 'CANCELLED',
+      group: false,
+      total: 686,
+      restaurant_name: latest.cart.restaurant_name,
+      items: [{ name: latest.cart.items[0].name, quantity: 2, subtotal: 686 }],
+    });
+    expect(list[1].status).toBe('DELIVERED');
+    expect((await b.recent().expect(200)).body).toEqual({ orders: [] });
+  });
+
+  it('correlates a failed read without logging SQL, parameters or caller-supplied IDs', async () => {
+    const a = await shopper();
+    const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+    const read = vi
+      .spyOn(app.get(CartService), 'view')
+      .mockRejectedValueOnce(
+        new DrizzleQueryError(
+          'private query',
+          ['private address'],
+          new Error('private detail'),
+        ),
+      );
+    try {
+      const failed = await a
+        .view()
+        .set('X-Request-Id', 'caller-id')
+        .query({ note: 'private note' })
+        .expect(500);
+      const reference = failed.headers['x-request-id'];
+      expect(reference).toMatch(/^[a-f0-9-]{36}$/);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestId: reference,
+          operation: 'GET /api/cart',
+          code: 'DATABASE_ERROR',
+          status: 500,
+          elapsedMs: expect.any(Number),
+        }),
+        'WebApi',
+      );
+      expect(JSON.stringify([warn.mock.calls, failed.body])).not.toMatch(
+        /private|caller-id|Bearer/,
+      );
+      const retry = await a.view().expect(200);
+      expect(retry.headers['x-request-id']).not.toBe(reference);
+      expect(retry.body.items).toEqual([]);
+    } finally {
+      read.mockRestore();
+      warn.mockRestore();
+    }
+  });
 
   it('merges additions, sets quantities, swaps in one edit and isolates carts', async () => {
     const a = await shopper(),

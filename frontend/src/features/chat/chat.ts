@@ -1,4 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
+import { offline, withReference } from '../../lib/request';
 import { sessionQuery } from '../auth/session';
 import type { Cart } from '../cart/cart';
 import type { allergens } from '../profile/profile';
@@ -24,6 +25,7 @@ export type Preview = {
   second: boolean;
 };
 export type Tool = { name: string; ok?: boolean };
+export const isApproval = (message: string) => /^yes[.!]?$/i.test(message);
 export type Diagnostics = { calls: number; failed: number; ms: number };
 export type Turn = {
   wait?: {
@@ -35,9 +37,12 @@ export type Turn = {
   reply: string;
   trace: Tool[];
   status?: string;
+  limits?: { max?: number; maxEta?: number; spicy?: boolean };
   order_id?: string;
   dishes?: Dish[];
   can_browse?: boolean;
+  can_show_more?: boolean;
+  weather_used?: boolean;
 };
 
 export function historyQuery(profileId: string) {
@@ -55,7 +60,8 @@ export function historyQuery(profileId: string) {
       });
       if ([401, 404, 409].includes(response.status))
         await client.invalidateQueries({ queryKey: sessionQuery.queryKey });
-      if (!response.ok) throw new Error('History unavailable');
+      if (!response.ok)
+        throw new ChatError(withReference('Couldn’t load chat.', response));
       const { turns } = await response.json();
       // A transcript is not authorization to answer a checkout prompt.
       return turns.map(
@@ -64,17 +70,23 @@ export function historyQuery(profileId: string) {
           reply,
           trace,
           status,
+          limits,
           order_id,
           dishes,
           can_browse,
+          can_show_more,
+          weather_used,
         }: Turn) => ({
           message,
           reply,
           trace: trace ?? [],
           status,
+          limits,
           order_id,
           dishes,
           can_browse,
+          can_show_more,
+          weather_used,
         }),
       );
     },
@@ -83,6 +95,8 @@ export function historyQuery(profileId: string) {
 
 const interrupted =
   'Connection interrupted. Check your chat and cart before sending again.';
+const uncertain =
+  'I couldn’t confirm whether your order went through. Check Recent orders before ordering again.';
 export class ChatError extends Error {
   constructor(
     message: string,
@@ -93,6 +107,9 @@ export class ChatError extends Error {
     super(message);
   }
 }
+
+// Only the browser's pre-send check can guarantee that no request went out.
+export class OfflineChatError extends ChatError {}
 
 function errorMessage(code: string, seconds?: number) {
   switch (code) {
@@ -143,12 +160,25 @@ function waitForSlot(seconds: number, signal: AbortSignal) {
 export async function sendChat(
   profileId: string,
   message: string,
-  replyTo: string | undefined,
+  preview: Preview | undefined,
   signal: AbortSignal,
   progress: (turn: Turn) => void,
 ) {
-  const post = () =>
-    fetch('/api/genie/chat', {
+  const replyTo = preview?.id;
+  const approving = !!preview && isApproval(message);
+  const lostReply = !approving
+    ? interrupted
+    : preview.cart.total > 2000 && !preview.second
+      ? 'The first approval alone can’t place this order. Choose Review order to start again.'
+      : uncertain;
+  const post = async () => {
+    if (offline())
+      throw new OfflineChatError(
+        approving
+          ? 'You were offline. Nothing was sent. Choose Review order after reconnecting.'
+          : 'You were offline. Nothing was sent. Reconnect and check your cart.',
+      );
+    return fetch('/api/genie/chat', {
       method: 'POST',
       headers: {
         Accept: 'application/x-ndjson',
@@ -158,7 +188,10 @@ export async function sendChat(
       },
       body: JSON.stringify({ message, reply_to: replyTo }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(100000)]),
+    }).catch(() => {
+      throw new ChatError(lostReply);
     });
+  };
   let response = await post();
   const delay = Number(response.headers.get('Retry-After'));
   // Only the account guard can mark a POST as rejected before it ran.
@@ -167,6 +200,7 @@ export async function sendChat(
     response.status === 429 &&
     response.headers.get('X-Chat-Rejected') === 'before-turn' &&
     !replyTo &&
+    !isApproval(message) &&
     Number.isInteger(delay) &&
     delay > 0 &&
     delay <= 60
@@ -183,8 +217,9 @@ export async function sendChat(
   }
   const reference = response.headers.get('X-Request-Id') ?? undefined;
   const connectionError = () =>
-    new ChatError(interrupted, undefined, undefined, reference);
+    new ChatError(lostReply, undefined, undefined, reference);
   if (!response.ok) {
+    if (approving && response.status >= 500) throw connectionError();
     const reason =
       response.status === 429
         ? 'Chat limit reached. Wait ' +
@@ -238,7 +273,9 @@ export async function sendChat(
         }
         if (event.type === 'error') {
           throw new ChatError(
-            errorMessage(event.code, event.retry_after_seconds),
+            approving
+              ? lostReply
+              : errorMessage(event.code, event.retry_after_seconds),
             undefined,
             event.diagnostics,
             reference,
@@ -256,9 +293,12 @@ export async function sendChat(
               reply,
               trace,
               status: event.status,
+              limits: event.limits as Turn['limits'],
               diagnostics: event.diagnostics as Diagnostics | undefined,
               order_id: event.order_id as string | undefined,
               can_browse: event.can_browse === true,
+              can_show_more: event.can_show_more === true,
+              weather_used: event.weather_used === true,
               dishes: event.dishes as Dish[] | undefined,
             },
             preview:

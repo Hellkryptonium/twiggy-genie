@@ -1,13 +1,46 @@
 import { Clock3, Flame, Plus, Star } from 'lucide-react';
 import { allergens } from '../profile/profile';
-import type { Dish } from './chat';
+import type { Dish, Turn } from './chat';
+
+const total = (dish: Dish) => dish.price * (dish.quantity ?? 1);
+
+// Compare only the choices in this reply. A tie is not a unique winner.
+function reasonFor(dish: Dish, dishes: Dish[], limits: Turn['limits']) {
+  const cap = limits?.max;
+  const fits = cap !== undefined && total(dish) <= cap;
+  const amount = fits ? '₹' + cap.toLocaleString('en-IN') : undefined;
+  if (limits?.spicy && dish.spice_level >= 4)
+    return amount
+      ? 'Spicy and within ' + amount
+      : 'Matches your spice preference';
+  if (limits?.maxEta !== undefined && dish.eta_minutes <= limits.maxEta)
+    return `Within your ${limits.maxEta} min limit`;
+
+  const others = dishes.filter((other) => other.id !== dish.id);
+  if (others.length) {
+    if (others.every((other) => total(dish) < total(other)))
+      return 'Lowest price among these options';
+    if (others.every((other) => dish.rating > other.rating))
+      return 'Highest rated among these options';
+    if (others.every((other) => dish.eta_minutes < other.eta_minutes))
+      return 'Shortest ETA among these options';
+    if (
+      others.every((other) => dish.rating >= other.rating) &&
+      others.some((other) => dish.rating > other.rating)
+    )
+      return 'Tied for the highest rating';
+  }
+  if (amount) return 'Within your ' + amount + ' limit';
+}
 
 export function DishCards({
   dishes,
+  limits,
   onAdd,
   disabled,
 }: {
   dishes: Dish[];
+  limits?: Turn['limits'];
   onAdd?: (message: string) => void;
   disabled: boolean;
 }) {
@@ -16,6 +49,7 @@ export function DishCards({
       {dishes.map((dish, index) => {
         const count = dish.quantity ?? 1;
         const veg = dish.veg_type === 'veg';
+        const reason = reasonFor(dish, dishes, limits);
         return (
           <li
             key={dish.id}
@@ -83,6 +117,9 @@ export function DishCards({
               <p className="mt-1 text-xs text-coffee/80">
                 Contains {dish.allergens.map((a) => allergens[a]).join(', ')}
               </p>
+            )}
+            {reason && (
+              <p className="mt-1 text-xs font-semibold text-leaf">{reason}</p>
             )}
           </li>
         );

@@ -5,6 +5,9 @@ import { GenieTools } from './modules/genie/genie-tools.js';
 import { GenieController } from './modules/genie/genie.controller.js';
 import { GenieService } from './modules/genie/genie.service.js';
 import { Conversation } from './modules/genie/conversation.js';
+import { OrderMemory } from './modules/genie/usual.js';
+import { MealClock } from './modules/genie/meal-time.js';
+import { WeatherService } from './modules/genie/weather.js';
 import { McpServerFactory } from './modules/mcp/mcp-server.factory.js';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { Database } from './database/database.service.js';
@@ -17,6 +20,8 @@ import { CartController } from './modules/ordering/cart.controller.js';
 import { CartService } from './modules/ordering/cart.service.js';
 import { OrdersController } from './modules/ordering/orders.controller.js';
 import { OrdersService } from './modules/ordering/orders.service.js';
+import { SharedOrdersController } from './modules/ordering/shared-orders.controller.js';
+import { SharedOrdersService } from './modules/ordering/shared-orders.service.js';
 
 @Module({
   imports: [
@@ -28,12 +33,16 @@ import { OrdersService } from './modules/ordering/orders.service.js';
     GenieTools,
     GenieService,
     Conversation,
+    OrderMemory,
+    MealClock,
+    WeatherService,
     McpServerFactory,
     Database,
     IdentityService,
     CatalogueService,
     CartService,
     OrdersService,
+    SharedOrdersService,
   ],
   controllers: [
     GenieController,
@@ -41,6 +50,7 @@ import { OrdersService } from './modules/ordering/orders.service.js';
     CatalogueController,
     CartController,
     OrdersController,
+    SharedOrdersController,
     McpController,
   ],
 })

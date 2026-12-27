@@ -30,14 +30,21 @@ export function isGeminiCode(value: unknown): value is keyof typeof messages {
 
 export class GeminiFailure extends Error {
   readonly code: keyof typeof messages;
+  readonly queueMs: number;
+  readonly latencyMs: number;
+  readonly providerStatus?: number;
+
   constructor(
     code: keyof typeof messages,
-    readonly queueMs = 0,
-    readonly latencyMs = 0,
-    readonly providerStatus?: number,
+    queueMs = 0,
+    latencyMs = 0,
+    providerStatus?: number,
   ) {
     super(messages[code]);
     this.code = code;
+    this.queueMs = queueMs;
+    this.latencyMs = latencyMs;
+    this.providerStatus = providerStatus;
   }
 }
 
@@ -70,7 +77,11 @@ class GeminiTraffic {
   private resumeAt = 0;
   private wake?: ReturnType<typeof setTimeout>;
 
-  constructor(private readonly requestsPerMinute: number) {}
+  private readonly requestsPerMinute: number;
+
+  constructor(requestsPerMinute: number) {
+    this.requestsPerMinute = requestsPerMinute;
+  }
 
   run<T>(
     signal: AbortSignal | undefined,

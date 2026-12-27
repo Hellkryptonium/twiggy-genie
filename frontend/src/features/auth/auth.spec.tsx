@@ -20,7 +20,10 @@ function mockAccount(signedIn = false) {
     if (path === '/api/profile')
       return Response.json(
         { ...savedProfile, id: state.shopper.user.id, city: 'Pune' },
-        { status: state.profile },
+        {
+          status: state.profile,
+          headers: { 'X-Request-Id': 'profile-reference' },
+        },
       );
     if (options.method === 'POST' && state.post === 200)
       state.signedIn = path !== '/api/auth/sign-out';
@@ -31,6 +34,34 @@ function mockAccount(signedIn = false) {
 }
 
 const button = (name: string) => screen.findByRole('button', { name });
+
+it('starts a demo without submitting the sign-in fields or asking for a profile', async () => {
+  const { fetch } = mockAccount();
+  openPage();
+  const user = userEvent.setup();
+  await credentials(user);
+  await user.click(await button('Try demo'));
+  await screen.findByLabelText('Your food request');
+  expect(
+    fetch.mock.calls.filter(([, options]) => options.method === 'POST'),
+  ).toEqual([['/api/auth/demo', expect.objectContaining({ body: '{}' })]]);
+  expect(screen.queryByLabelText('Delivery address')).toBeNull();
+});
+
+it('leaves sign-in available while a demo start is rate limited', async () => {
+  const { state } = mockAccount();
+  state.post = 429;
+  openPage();
+  const user = userEvent.setup();
+  await user.click(await button('Try demo'));
+  expect((await screen.findByRole('alert')).textContent).toMatch(
+    /Too many attempts/,
+  );
+  state.post = 200;
+  await credentials(user);
+  await user.click(await button('Sign in'));
+  await button('Sign out');
+});
 
 it.each(['/ONBOARDING', '/Preferences/'])(
   'guards a mixed-case link to %s',
@@ -77,7 +108,7 @@ it('redirects visitors, signs up, and keeps a profile-less shopper signed in', a
   await user.click(await button('Hide password'));
   await user.click(await button('Create account'));
   await screen.findByRole('heading', { name: 'Your food profile' });
-  expect(screen.queryByRole('button', { name: 'Copy draft' })).toBeNull();
+  expect(screen.queryByLabelText('Your food request')).toBeNull();
   expect(fetch).toHaveBeenCalledWith(
     '/api/auth/sign-up/email',
     expect.objectContaining({
@@ -146,7 +177,9 @@ it('lets a shopper retry a failed profile read, then removes the signed-in view 
   const { state } = mockAccount(true);
   state.profile = 503;
   const client = openPage();
-  await screen.findByText('We couldn’t check your session.');
+  await screen.findByText(
+    'We couldn’t check your profile. Reference profile-reference',
+  );
   state.profile = 200;
   await userEvent.setup().click(await button('Try again'));
   await screen.findByText('Pune');

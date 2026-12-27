@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-const stages = {
+export const stages = {
   PLACED: ['Order placed', Receipt],
   ACCEPTED: ['Restaurant accepted', ChefHat],
   PREPARING: ['Preparing your food', CookingPot],
@@ -16,10 +16,16 @@ const stages = {
   DELIVERED: ['Delivered', CheckCircle2],
   CANCELLED: ['Order cancelled', CircleX],
 } as const;
-type Stage = keyof typeof stages;
+export type Stage = keyof typeof stages;
 const steps = Object.keys(stages).filter((key) => key !== 'CANCELLED');
 
-export function OrderTracker({ orderId }: { orderId: string }) {
+export function OrderTracker({
+  orderId,
+  cancel,
+}: {
+  orderId: string;
+  cancel?: { pending: boolean; run: (orderId: string) => void };
+}) {
   const [stage, setStage] = useState<Stage>();
   const [connection, setConnection] = useState<
     'connecting' | 'live' | 'retrying' | 'closed'
@@ -33,9 +39,23 @@ export function OrderTracker({ orderId }: { orderId: string }) {
       '/api/orders/' + encodeURIComponent(orderId) + '/events',
     );
     source.onmessage = ({ data }) => {
-      const event = JSON.parse(data);
-      if (event.order_id !== orderId || !Object.hasOwn(stages, event.status))
+      let event: { order_id?: string; status?: Stage };
+      try {
+        event = JSON.parse(data);
+      } catch {
+        source.close();
+        setConnection('closed');
         return;
+      }
+      if (event?.order_id !== orderId) return;
+      if (
+        typeof event.status !== 'string' ||
+        !Object.hasOwn(stages, event.status)
+      ) {
+        source.close();
+        setConnection('closed');
+        return;
+      }
       setStage(event.status);
       setConnection('live');
       if (event.status === 'DELIVERED' || event.status === 'CANCELLED')
@@ -100,6 +120,15 @@ export function OrderTracker({ orderId }: { orderId: string }) {
       <p className="mt-2 text-xs text-coffee/75">
         Simulated delivery · #{orderId.slice(0, 8)}
       </p>
+      {cancel && (stage === 'PLACED' || stage === 'ACCEPTED') && (
+        <button
+          disabled={cancel.pending}
+          onClick={() => cancel.run(orderId)}
+          className="mt-2 min-h-10 text-sm font-semibold text-terracotta underline"
+        >
+          Cancel group order
+        </button>
+      )}
     </div>
   );
 }

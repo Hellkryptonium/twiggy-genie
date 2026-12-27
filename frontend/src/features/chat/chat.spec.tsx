@@ -45,14 +45,18 @@ function setup(turns: object[] = []) {
       ),
   );
   const cart = vi.fn(() => Response.json(emptyCart));
-  const history = vi.fn(() =>
-    Response.json({ turns, pending: { reply_id: 'previous' } }),
+  const recent = vi.fn((_init: RequestInit) => Response.json({ orders: [] }));
+  const history = vi.fn((init?: RequestInit) =>
+    init?.method === 'DELETE'
+      ? new Response(null, { status: 204 })
+      : Response.json({ turns, pending: { reply_id: 'previous' } }),
   );
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/get-session') return Response.json(shopper);
     if (url === '/api/profile') return Response.json(savedProfile);
     if (url === '/api/cart') return cart();
-    if (url === '/api/genie/history') return history();
+    if (url === '/api/orders') return recent(init);
+    if (url === '/api/genie/history') return history(init);
     if (url === '/api/genie/chat') return post(init);
     return Response.json({ status: 'ok' });
   });
@@ -60,6 +64,7 @@ function setup(turns: object[] = []) {
   openPage();
   return {
     cart,
+    recent,
     history,
     post,
     send: async (text: string) => {
@@ -163,6 +168,92 @@ function mockTracking() {
   return streams;
 }
 
+const receipt = {
+  order_id: 'abc',
+  placed_at: '2026-01-01T20:00:00.000Z',
+  restaurant_name: 'Royal Point',
+  status: 'ACCEPTED',
+  group: true,
+  total: 572,
+  items: [{ name: 'Idli', quantity: 2, subtotal: 572 }],
+};
+
+it('reads receipts only on demand and closes the selected tracker with the panel', async () => {
+  const streams = mockTracking();
+  const { recent, post } = setup();
+  const toggle = await screen.findByRole('button', { name: 'Recent orders' });
+  expect(recent).not.toHaveBeenCalled();
+  recent.mockReturnValueOnce(
+    Response.json({
+      orders: [
+        receipt,
+        { ...receipt, group: false, order_id: 'def', status: 'CANCELLED' },
+      ],
+    }),
+  );
+  await userEvent.click(toggle);
+  await screen.findByText(/Group order ·/);
+  expect(recent.mock.calls[0][0].headers).toEqual({
+    'X-Profile-Id': savedProfile.id,
+  });
+  expect(screen.getAllByText(/2 Jan 2026.*1:30.*IST/)).toHaveLength(2);
+  expect(screen.getAllByText('2 × Idli')).toHaveLength(2);
+  expect(screen.getByText(/Order cancelled · #def/)).toBeTruthy();
+  expect(streams).toHaveLength(0);
+  await userEvent.click(screen.getByRole('button', { name: 'Track order' }));
+  expect(streams[0].url).toBe('/api/orders/abc/events');
+  streams[0].update('PREPARING');
+  await screen.findByText('Preparing your food');
+  expect(
+    screen.queryByRole('button', { name: /Cancel group order/ }),
+  ).toBeNull();
+  await userEvent.click(toggle);
+  expect(streams[0].close).toHaveBeenCalled();
+  await userEvent.click(toggle);
+  await screen.findByText(/will appear here after checkout/);
+  expect(recent).toHaveBeenCalledTimes(2);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('offers a safe read retry with the request reference and keeps chat available', async () => {
+  const { recent, post } = setup();
+  recent.mockReturnValueOnce(
+    new Response('Private error', { status: 503, headers }),
+  );
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Recent orders' }),
+  );
+  await screen.findByText(/Couldn’t load recent orders.*synthetic-reference/);
+  expect(screen.queryByText(/Private error/)).toBeNull();
+  expect(screen.getByRole('textbox')).toHaveProperty('disabled', false);
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByText(/will appear here after checkout/);
+  expect(recent).toHaveBeenCalledTimes(2);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('recovers a malformed receipt on refresh and never tracks a finished delivery', async () => {
+  const { recent, post } = setup();
+  recent
+    .mockReturnValueOnce(Response.json({ orders: [receipt] }))
+    .mockReturnValueOnce(
+      Response.json({ orders: [{ ...receipt, placed_at: 'invalid' }] }),
+    )
+    .mockReturnValueOnce(
+      Response.json({ orders: [{ ...receipt, status: 'DELIVERED' }] }),
+    );
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Recent orders' }),
+  );
+  await screen.findByText(/Restaurant accepted · #abc/);
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByText(/Couldn’t load recent orders/);
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByText(/Delivered · #abc/);
+  expect(screen.queryByRole('button', { name: 'Track order' })).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
 it('tracks the placed order in chat and recovers after a dropped stream without resending approval', async () => {
   const streams = mockTracking();
   const { send, chunk, post } = setup();
@@ -216,6 +307,306 @@ it('restores saved orders, retries a closed stream and cleans up on exit', async
   expect(post).not.toHaveBeenCalled();
 });
 
+it('offers a fresh tracking connection after a malformed update', async () => {
+  const streams = mockTracking();
+  const { post } = setup([
+    {
+      status: 'PLACED',
+      order_id: 'abc',
+      message: 'yes',
+      reply: 'Order placed.',
+    },
+  ]);
+  await waitFor(() => expect(streams).toHaveLength(1));
+  act(() => streams[0].onmessage?.({ data: 'broken event' }));
+  expect(streams[0].close).toHaveBeenCalled();
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Retry tracking' }),
+  );
+  streams[1].update('DELIVERED');
+  await screen.findByText('Delivered');
+  expect(post).not.toHaveBeenCalled();
+});
+
+function microphone(api = 'SpeechRecognition') {
+  const sessions: Recognition[] = [];
+  class Recognition {
+    lang = '';
+    onresult?: (event: object) => void;
+    onerror?: (event: object) => void;
+    onend?: () => void;
+    start() {
+      sessions.push(this);
+    }
+    abort = vi.fn();
+    hear(transcript: string, isFinal = true) {
+      act(() => this.onresult?.({ results: [{ isFinal, 0: { transcript } }] }));
+    }
+  }
+  vi.stubGlobal(api, Recognition);
+  return async () => {
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'Speak' }));
+    return sessions.at(-1)!;
+  };
+}
+
+it('keeps dictated yes out of both checkout prompts until the shopper types or clicks', async () => {
+  const start = microphone();
+  const { post, send, cart, chunk } = setup();
+  cart.mockImplementation(() => Response.json(highCart));
+  const user = userEvent.setup();
+  await send('checkout');
+  for (const [id, status, label] of [
+    ['first', 'PREVIEW', /Continue · ₹2,100/],
+    ['second', 'SECOND_CONFIRMATION_REQUIRED', /Confirm again · ₹2,100/],
+  ] as const) {
+    await chunk(
+      { type: 'text', text: 'Review ₹2,100' },
+      { type: 'done', status, reply_id: id, expires_at, cart: highCart },
+    );
+    const approve = await screen.findByRole('button', { name: label });
+    const mic = await start();
+    mic.hear('Yes.');
+    const draft = screen.getByRole('textbox');
+    expect(draft).toHaveProperty('value', 'Yes.');
+    const before = post.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await user.type(draft, '{Backspace}{Enter}');
+    expect(screen.getByText(/type “yes”/i)).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(before);
+    if (id === 'first') {
+      await user.clear(draft);
+      await send('yes');
+    } else await user.click(approve);
+    await waitFor(() =>
+      expect(post.mock.calls.at(-1)?.[0].body).toBe(
+        JSON.stringify({ message: 'yes', reply_to: id }),
+      ),
+    );
+  }
+  await chunk(
+    { type: 'text', text: 'Order placed.' },
+    { type: 'done', status: 'PLACED' },
+  );
+  await screen.findByText('Order placed.');
+});
+
+it('appends only a final transcript and waits for a reviewed draft to be sent', async () => {
+  const start = microphone('webkitSpeechRecognition');
+  const { post } = setup();
+  const user = userEvent.setup();
+  const field = await screen.findByRole('textbox');
+  await user.type(field, 'Find');
+  const mic = await start();
+  expect(mic.lang).toBe('en-IN');
+  mic.hear('something', false);
+  expect(field).toHaveProperty('value', 'Find');
+  mic.hear('a dosa');
+  mic.hear('duplicate');
+  expect(field).toHaveProperty('value', 'Find a dosa');
+  expect(post).not.toHaveBeenCalled();
+  await user.type(field, ' under 300{Enter}');
+  expect(post.mock.calls[0][0].body).toBe(
+    JSON.stringify({ message: 'Find a dosa under 300' }),
+  );
+});
+
+it('preserves typing on denial, cancellation, silent sessions and late results', async () => {
+  const start = microphone();
+  const { post } = setup();
+  const user = userEvent.setup();
+  const field = await screen.findByRole('textbox');
+  await user.type(field, 'Find a');
+  const denied = await start();
+  act(() => denied.onerror?.({ error: 'not-allowed' }));
+  expect(screen.getByText(/Microphone access denied/)).toBeTruthy();
+  const silent = await start();
+  act(() => silent.onend?.());
+  expect(screen.getByText(/No speech detected/)).toBeTruthy();
+  const cancelled = await start();
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(cancelled.abort).toHaveBeenCalledOnce();
+  const listening = await start();
+  cancelled.hear('stale');
+  expect(screen.getByText(/Listening…/)).toBeTruthy();
+  await user.type(field, ' dosa');
+  expect(listening.abort).toHaveBeenCalledOnce();
+  listening.hear('order this');
+  expect(field).toHaveProperty('value', 'Find a dosa');
+  expect(post).not.toHaveBeenCalled();
+  const long = await start();
+  long.hear('a'.repeat(1001));
+  expect(screen.getByText(/exceed 1,000/)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Send' }));
+  expect(post.mock.calls[0][0].body).toBe(
+    JSON.stringify({ message: 'Find a dosa' }),
+  );
+});
+
+function mockPlayback() {
+  class Utterance {
+    text: string;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+  const speaker = {
+    getVoices: vi.fn<() => { lang: string; localService: boolean }[]>(() => []),
+    speak: vi.fn<(value: SpeechSynthesisUtterance) => void>(),
+    cancel: vi.fn(),
+  };
+  vi.stubGlobal('speechSynthesis', speaker);
+  vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
+  return speaker;
+}
+
+it('can listen without recognition and prefers Indian English when available', async () => {
+  const speaker = mockPlayback();
+  const local = { lang: 'en-GB', localService: true };
+  speaker.getVoices.mockReturnValue([local]);
+  const { post } = setup([
+    { message: 'Thanks', reply: 'Glad to help.', trace: [], status: 'CHAT' },
+  ]);
+  const user = userEvent.setup();
+  const listen = await screen.findByRole('button', { name: 'Listen' });
+  expect(screen.queryByRole('button', { name: 'Speak' })).toBeNull();
+  await user.click(listen);
+  const first = speaker.speak.mock.calls[0][0];
+  expect(first.voice).toBe(local);
+  await act(() => first.onend?.(new Event('end') as SpeechSynthesisEvent));
+  const india = { lang: 'en-IN', localService: true };
+  speaker.getVoices.mockReturnValue([local, india]);
+  await user.click(screen.getByRole('button', { name: 'Listen' }));
+  expect(speaker.speak.mock.calls[1][0].voice).toBe(india);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('reads completed cards in order, stops before dictation and ignores stale playback events', async () => {
+  const start = microphone();
+  const speaker = mockPlayback();
+  const { send, chunk, post } = setup();
+  await send('Show a meal');
+  await chunk({ type: 'text', text: 'Here are some picks.\nFirst\nSecond' });
+  await screen.findByText(/Here are some picks/);
+  expect(screen.queryByRole('button', { name: 'Listen' })).toBeNull();
+  const dish = {
+    name: 'Dosa',
+    id: 'D0001',
+    price: 200,
+    quantity: 2,
+    eta_minutes: 23,
+    restaurant_name: 'Kitchen',
+    rating: 4.5,
+    allergens: ['peanut'],
+    veg_type: 'veg',
+  };
+  await chunk({
+    type: 'done',
+    status: 'MATCHES',
+    dishes: [
+      dish,
+      { ...dish, name: 'Idli', id: 'D0002', quantity: 1, allergens: [] },
+    ],
+  });
+  const user = userEvent.setup();
+  const listen = await screen.findByRole('button', { name: 'Listen' });
+  expect(speaker.speak).not.toHaveBeenCalled();
+  await user.click(listen);
+  const first = speaker.speak.mock.calls[0][0];
+  expect(first.lang).toBe('en-IN');
+  expect(first.text).toMatch(
+    /Here are some picks.*Option 1.*2 portions of Dosa from Kitchen.*400 rupees.*23 minutes.*Peanuts.*Option 2.*Idli.*200 rupees/,
+  );
+  expect(first.text).not.toMatch(/Show a meal|D0001|First|Second/);
+  await user.click(screen.getByRole('button', { name: 'Stop' }));
+  expect(speaker.cancel).toHaveBeenCalledOnce();
+  await user.click(listen);
+  await act(() =>
+    first.onerror?.(new Event('error') as SpeechSynthesisErrorEvent),
+  );
+  expect(screen.queryByText(/Playback unavailable/)).toBeNull();
+  const mic = await start();
+  expect(speaker.cancel).toHaveBeenCalledTimes(2);
+  expect(listen).toHaveProperty('disabled', true);
+  cleanup();
+  expect(mic.abort).toHaveBeenCalledOnce();
+  mic.hear('yes');
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it('reads only a current preview and falls back to visible text on playback failure', async () => {
+  const speaker = mockPlayback();
+  const { cart, send, chunk, post } = setup([
+    { message: 'checkout', reply: 'Old preview', status: 'PREVIEW', trace: [] },
+  ]);
+  await screen.findByText(/Past preview/);
+  expect(screen.queryByRole('button', { name: 'Speak' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Listen' })).toBeNull();
+  cart.mockImplementation(() => Response.json(highCart));
+  await send('checkout');
+  await chunk(
+    {
+      type: 'text',
+      text: 'Total ₹2,100 · 25 min\nReply yes to place this order.',
+    },
+    {
+      type: 'done',
+      status: 'PREVIEW',
+      cart: highCart,
+      reply_id: 'first',
+      expires_at,
+    },
+  );
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Listen' }));
+  const audio = speaker.speak.mock.calls[0][0];
+  expect(audio.text).toContain('Total 2100 rupees. 25 minutes');
+  expect(audio.text).toContain('Type yes');
+  await act(() =>
+    audio.onerror?.(new Event('error') as SpeechSynthesisErrorEvent),
+  );
+  expect(screen.getByText(/Playback unavailable/)).toBeTruthy();
+  expect(screen.getByText(/Total ₹2,100/)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Listen' }));
+  cleanup();
+  expect(speaker.cancel).toHaveBeenCalledOnce();
+  expect(post).toHaveBeenCalledOnce();
+});
+
+it('keeps a pasted approval out of the chat when voice APIs are absent', async () => {
+  const { post, send, chunk, cart } = setup();
+  cart.mockImplementation(() => Response.json(highCart));
+  const user = userEvent.setup();
+  await send('checkout');
+  await chunk(
+    { type: 'text', text: 'Review the cart' },
+    {
+      type: 'done',
+      status: 'PREVIEW',
+      cart: highCart,
+      reply_id: 'first',
+      expires_at,
+    },
+  );
+  await screen.findByRole('button', { name: /Continue · ₹2,100/ });
+  expect(screen.queryByRole('button', { name: 'Listen' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Speak' })).toBeNull();
+  await user.click(screen.getByRole('textbox'));
+  await user.paste('YES!');
+  await user.keyboard('{Enter}');
+  expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty(
+    'disabled',
+    true,
+  );
+  expect(post).toHaveBeenCalledOnce();
+  await user.click(screen.getByRole('button', { name: 'Decline' }));
+  expect(post.mock.calls[1][0].body).toBe(
+    JSON.stringify({ message: 'no', reply_to: 'first' }),
+  );
+});
+
 it('binds a typed yes only to the latest completed preview and rotates the second approval', async () => {
   const { post, send, chunk, cart } = setup([
     { message: 'checkout', reply: 'Old preview', status: 'PREVIEW', trace: [] },
@@ -246,6 +637,74 @@ it('binds a typed yes only to the latest completed preview and rotates the secon
   await screen.findByText('Order placed.');
 });
 
+it('offers Show more on a restored comparison without repeating the cards', async () => {
+  const { post } = setup([
+    {
+      message: 'Which of those is better value?',
+      status: 'CLARIFY',
+      reply: 'Option 2 cost the least.',
+      can_show_more: true,
+    },
+  ]);
+  await screen.findByText('Option 2 cost the least.');
+  await userEvent.click(screen.getByRole('button', { name: 'Show more' }));
+  expect(post.mock.calls[0][0].body).toBe(
+    JSON.stringify({ message: 'Show more' }),
+  );
+  expect(screen.queryByRole('button', { name: 'Replace item' })).toBeNull();
+});
+
+it('offers Show more only on the latest eligible cards, including after reload', async () => {
+  const dish = {
+    id: 'D1',
+    name: 'Dosa',
+    price: 200,
+    veg_type: 'veg',
+    spice_level: 2,
+    allergens: [],
+    rating: 4,
+    eta_minutes: 25,
+  };
+  const { post, chunk } = setup([
+    {
+      message: 'Find a dosa',
+      status: 'MATCHES',
+      reply: 'Dosa',
+      dishes: [dish],
+      can_show_more: true,
+    },
+  ]);
+  const user = userEvent.setup();
+  const button = () => screen.findByRole('button', { name: 'Show more' });
+  await user.click(await button());
+  expect(post.mock.calls[0][0].body).toBe(
+    JSON.stringify({ message: 'Show more' }),
+  );
+  await chunk(
+    { type: 'text', text: 'Dosa (Large)' },
+    {
+      type: 'done',
+      status: 'MATCHES',
+      dishes: [{ ...dish, id: 'D2', name: 'Dosa (Large)' }],
+      can_show_more: true,
+    },
+  );
+  await screen.findByText('Dosa (Large)');
+  await user.click(await button());
+  await chunk(
+    { type: 'text', text: 'Dosa (Special)' },
+    {
+      type: 'done',
+      status: 'MATCHES',
+      dishes: [{ ...dish, id: 'D3', name: 'Dosa (Special)' }],
+      can_show_more: false,
+    },
+  );
+  await screen.findByText('Dosa (Special)');
+  expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+  expect(screen.queryByRole('group', { name: 'Checkout approval' })).toBeNull();
+});
+
 it('offers read-only alternatives when a search has no matches', async () => {
   const { post, send, chunk } = setup();
   await send('Find a dosa');
@@ -264,6 +723,181 @@ it('offers read-only alternatives when a search has no matches', async () => {
     { type: 'done', status: 'MATCHES' },
   );
   await screen.findByText('Other options');
+});
+
+it.each([
+  [299, 600, 272, 'Chat limit ₹299', '₹27 left', true],
+  [600, 500, 500, 'Budget ₹500', '₹0 left', true],
+  [299, 600, 343, 'Chat limit ₹299', '₹44 over budget', false],
+] as const)(
+  'uses the tighter of chat %i and profile %i for a ₹%i cart',
+  async (max, budget, total, label, balance, ready) => {
+    const { cart, post } = setup([
+      {
+        message: 'checkout',
+        reply: 'Review',
+        status: 'PREVIEW',
+        limits: { max },
+      },
+    ]);
+    cart.mockImplementation(() =>
+      Response.json({
+        ...highCart,
+        total,
+        budget,
+        items: [{ ...highCart.items[0], quantity: 1, subtotal: total }],
+      }),
+    );
+    const toggle = await screen.findByRole('button', { name: /Your cart · 1/ });
+    await waitFor(() => expect(toggle.textContent).toContain(balance));
+    await userEvent.setup().click(toggle);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.getByText(balance)).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Increase Dosa' }),
+    ).toHaveProperty('disabled', true);
+    expect(!!screen.queryByRole('button', { name: 'Review order' })).toBe(
+      ready,
+    );
+    expect(
+      screen.queryByRole('group', { name: 'Checkout approval' }),
+    ).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  },
+);
+
+it('starts a new request without deleting old cards or sending an unfinished draft', async () => {
+  const dish = {
+    id: 'D1',
+    name: 'Dosa',
+    price: 272,
+    veg_type: 'veg',
+    spice_level: 4,
+    allergens: [],
+    rating: 4,
+    eta_minutes: 25,
+  };
+  const { post, chunk, history } = setup([
+    {
+      message: 'Spicy under 300',
+      reply: 'Dosa',
+      status: 'MATCHES',
+      limits: { max: 299, spicy: true },
+      dishes: [dish],
+    },
+  ]);
+  await screen.findByText('Spicy and within ₹299');
+  expect(screen.getByText('Chat limit ₹299')).toBeTruthy();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Your food request'), 'Maybe idli');
+  await user.click(screen.getByRole('button', { name: 'Clear chat' }));
+  const reset = screen.getByRole('button', { name: 'New chat' });
+  await user.click(reset);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(post.mock.calls[0][0].body).toBe(
+    JSON.stringify({ message: 'New chat' }),
+  );
+  expect(screen.queryByRole('button', { name: 'Delete messages' })).toBeNull();
+  expect(reset).toHaveProperty('disabled', true);
+  expect(history.mock.calls.some(([init]) => init?.method === 'DELETE')).toBe(
+    false,
+  );
+  await chunk(
+    { type: 'text', text: 'Started again' },
+    { type: 'done', status: 'RESET' },
+  );
+  await screen.findByText('Budget ₹500');
+  expect(screen.getByLabelText('Your food request')).toHaveProperty(
+    'value',
+    'Maybe idli',
+  );
+  expect(screen.getByText('Spicy and within ₹299')).toBeTruthy();
+  expect(screen.queryByText('Chat limit ₹299')).toBeNull();
+});
+
+it('compares portion totals and avoids claiming a winner on a tie', async () => {
+  const dish = {
+    name: 'Dosa',
+    price: 150,
+    quantity: 2,
+    rating: 4.5,
+    eta_minutes: 25,
+    allergens: [],
+    veg_type: 'veg',
+    spice_level: 2,
+  };
+  const { send, chunk } = setup();
+  await send('Suggestions');
+  await chunk(
+    { type: 'text', text: 'Suggestions' },
+    {
+      type: 'done',
+      status: 'MATCHES',
+      dishes: [
+        { ...dish, id: 'D1' },
+        { ...dish, id: 'D2', price: 250, quantity: 1 },
+        { ...dish, id: 'D3', price: 200, eta_minutes: 21 },
+      ],
+    },
+  );
+  const low = await screen.findByText('Lowest price among these options');
+  expect(low.closest('li')?.textContent).toContain('₹250');
+  expect(
+    screen.getByText('Shortest ETA among these options').closest('li')
+      ?.textContent,
+  ).toContain('₹400');
+  expect(screen.queryByText(/Highest rated/)).toBeNull();
+  await send('Within 30 minutes');
+  await chunk(
+    { type: 'text', text: 'More' },
+    {
+      type: 'done',
+      status: 'MATCHES',
+      limits: { maxEta: 30 },
+      dishes: [{ ...dish, id: 'D4' }],
+    },
+  );
+  await screen.findByText('Within your 30 min limit');
+});
+
+it('restores the usual explanation and selects the exact dish without approving it', async () => {
+  const reason =
+    'You picked this dish in 3 orders. Here’s the same quantity as last time at today’s price.';
+  const { post } = setup([
+    {
+      message: 'My usual from Royal Point',
+      reply:
+        reason +
+        '\n2 × Kung Pao Chicken from Royal Point 3 · ₹462 · 32 min · 4.8 rating',
+      status: 'MATCHES',
+      dishes: [
+        {
+          id: 'D0052',
+          name: 'Kung Pao Chicken',
+          restaurant_name: 'Royal Point 3',
+          quantity: 2,
+          price: 231,
+          eta_minutes: 32,
+          veg_type: 'nonveg',
+          spice_level: 3,
+          rating: 4.8,
+          allergens: ['peanut', 'soy'],
+        },
+      ],
+    },
+  ]);
+  expect(await screen.findByText(reason)).toBeTruthy();
+  expect(screen.getByText('₹462')).toBeTruthy();
+  expect(screen.queryByRole('group', { name: 'Checkout approval' })).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+  await userEvent.setup().click(
+    screen.getByRole('button', {
+      name: 'Add 2 × Kung Pao Chicken from Royal Point 3',
+    }),
+  );
+  expect(post.mock.calls[0][0].body).toBe(
+    JSON.stringify({ message: 'Add D0052' }),
+  );
 });
 
 it('renders the saved dish data and selects the displayed ID, never a fresh position', async () => {
@@ -301,6 +935,59 @@ it('renders the saved dish data and selects the displayed ID, never a fresh posi
   );
   await screen.findByText('No longer available');
   expect(screen.queryByRole('button', { name: /Add 1 ×/ })).toBeNull();
+});
+
+it('confirms clearing the thread and keeps the current cart', async () => {
+  const { history, cart } = setup([
+    { message: 'Earlier search', reply: 'Found this', trace: [] },
+  ]);
+  cart.mockImplementation(() => Response.json(highCart));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Clear chat' }));
+  await user.click(screen.getByRole('button', { name: 'Keep chat' }));
+  expect(screen.getByText('Earlier search')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Clear chat' }));
+  await user.click(screen.getByRole('button', { name: 'Delete messages' }));
+  await waitFor(() => expect(screen.queryByText('Earlier search')).toBeNull());
+  expect(history.mock.calls.at(-1)?.[0]).toMatchObject({
+    method: 'DELETE',
+    headers: { 'X-Profile-Id': savedProfile.id },
+  });
+  expect(screen.getByRole('button', { name: 'Review order' })).toBeTruthy();
+});
+
+it('binds the cart button to the same active approval and retires both buttons', async () => {
+  const { cart, post, chunk, send } = setup();
+  const current = {
+    ...highCart,
+    total: 200,
+    items: [{ ...highCart.items[0], quantity: 2, subtotal: 200 }],
+  };
+  cart.mockImplementation(() => Response.json(current));
+  await send('checkout');
+  await chunk(
+    { type: 'text', text: 'Review your order' },
+    {
+      type: 'done',
+      status: 'PREVIEW',
+      reply_id: 'from-cart',
+      cart: current,
+      expires_at,
+    },
+  );
+  const button = await screen.findByRole('button', {
+    name: /Place order from cart/,
+  });
+  await waitFor(() => expect(button).toHaveProperty('disabled', false));
+  await userEvent.setup().click(button);
+  expect(post.mock.calls.at(-1)?.[0].body).toBe(
+    JSON.stringify({ message: 'yes', reply_to: 'from-cart' }),
+  );
+  expect(screen.queryByRole('button', { name: /Place order/ })).toBeNull();
+  await chunk(
+    { type: 'text', text: 'Preview expired' },
+    { type: 'done', status: 'STALE' },
+  );
 });
 
 it('requires separate clicks for both approvals and clears them on decline', async () => {
@@ -408,6 +1095,84 @@ it('discards an interrupted reply, checks history and never automatically retrie
   expect(history).toHaveBeenCalledTimes(2);
   expect(post).toHaveBeenCalledTimes(1);
 });
+
+it('drops an offline approval without throwing away the loaded chat, cart or receipts', async () => {
+  const { post, cart, history, recent, send, chunk } = setup();
+  cart.mockImplementation(() => Response.json(highCart));
+  await send('checkout');
+  await chunk(
+    { type: 'text', text: 'Review order' },
+    {
+      type: 'done',
+      status: 'PREVIEW',
+      cart: highCart,
+      expires_at,
+      reply_id: 'one',
+    },
+  );
+  const approve = await screen.findByRole('button', { name: /Continue ·/ });
+  await userEvent.click(screen.getByRole('button', { name: 'Recent orders' }));
+  await screen.findByText(/will appear here after checkout/);
+  const reads = cart.mock.calls.length;
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  try {
+    await userEvent.click(approve);
+    await screen.findByText(/Nothing was sent/);
+  } finally {
+    online.mockRestore();
+  }
+  expect(history).toHaveBeenCalledTimes(1);
+  expect(cart).toHaveBeenCalledTimes(reads);
+  expect(recent).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('group', { name: 'Checkout approval' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Review order' })).toHaveProperty(
+    'disabled',
+    false,
+  );
+});
+
+it.each([
+  ['PREVIEW', /Continue ·/, /first approval alone.*Review order/i],
+  [
+    'SECOND_CONFIRMATION_REQUIRED',
+    /Confirm again ·/,
+    /couldn’t confirm whether your order went through.*Recent orders/,
+  ],
+])(
+  'checks history without resending yes when the reply to %s is lost',
+  async (status, button, message) => {
+    const { post, cart, history, recent, send, chunk, close } = setup();
+    cart.mockImplementation(() => Response.json(highCart));
+    await send('checkout');
+    await chunk(
+      { type: 'text', text: 'Review order' },
+      {
+        type: 'done',
+        status,
+        cart: highCart,
+        expires_at,
+        reply_id: 'one',
+      },
+    );
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Recent orders' }),
+    );
+    await screen.findByText(/will appear here after checkout/);
+    await userEvent.click(await screen.findByRole('button', { name: button }));
+    await close();
+    await screen.findByText(message);
+    await waitFor(() => expect(recent).toHaveBeenCalledTimes(2));
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(
+      screen.queryByRole('group', { name: 'Checkout approval' }),
+    ).toBeNull();
+    expect(post.mock.calls[1][0].body).toBe(
+      JSON.stringify({ message: 'yes', reply_to: 'one' }),
+    );
+    expect(post).toHaveBeenCalledTimes(2);
+  },
+);
 
 it('distinguishes a server outage from a signed-out session and never replays the request', async () => {
   const { send, post } = setup();

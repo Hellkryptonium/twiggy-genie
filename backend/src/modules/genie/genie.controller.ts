@@ -2,6 +2,8 @@ import {
   Body,
   type ExecutionContext,
   Controller,
+  Delete,
+  HttpCode,
   Get,
   HttpException,
   Inject,
@@ -17,7 +19,6 @@ import {
   ThrottlerGuard,
   type ThrottlerLimitDetail,
 } from '@nestjs/throttler';
-import { randomUUID } from 'node:crypto';
 import { isGeminiCode } from './gemini.js';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
@@ -60,22 +61,27 @@ export class GenieController {
     return this.genie.history(req);
   }
 
+  @Delete('history')
+  @HttpCode(204)
+  clear(@Req() req: Request) {
+    return this.genie.clear(req);
+  }
+
   @Post('chat')
   @UseGuards(ChatThrottlerGuard)
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   async chat(@Req() req: Request, @Body() body: unknown, @Res() res: Response) {
     const input = parseInput(chat, body);
-    const requestId = randomUUID();
-    res.setHeader('X-Request-Id', requestId);
+    const requestId = res.get('X-Request-Id');
     const started = performance.now();
     const disconnected = new AbortController();
     res.once('close', () => {
-      if (res.writableEnded && res.statusCode < 500) return;
-      if (!res.writableEnded) disconnected.abort();
+      if (res.writableEnded) return;
+      disconnected.abort();
       Logger.warn(
         {
           requestId,
-          code: res.writableEnded ? 'CHAT_HTTP_ERROR' : 'CLIENT_DISCONNECTED',
+          code: 'CLIENT_DISCONNECTED',
           status: res.headersSent ? res.statusCode : undefined,
           elapsedMs: Math.round(performance.now() - started),
         },
@@ -128,8 +134,12 @@ export class GenieController {
         type: 'done',
         diagnostics: diagnostics(result.usage),
         status: result.status,
+        limits: result.limits,
         order_id: 'order_id' in result ? result.order_id : undefined,
         can_browse: 'can_browse' in result ? result.can_browse : undefined,
+        can_show_more: result.can_show_more,
+        weather_used:
+          'weather_used' in result ? result.weather_used : undefined,
         dishes:
           'dishes' in result && result.dishes?.length
             ? result.dishes
